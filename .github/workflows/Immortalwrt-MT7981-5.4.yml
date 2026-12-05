@@ -52,7 +52,9 @@ env:
   # = 后面是版本下限，只在“新行为必须被守住”时才抬，抬一次就等于要求镜像里带上那次改动：
   #   mtk-wappd 7.6.7.3-2       前台模式(-n) + 只轮询已存在的接口，进程风暴修复
   #   mtk-bndstrg 7.6.7.3-3     “自动信道会让 band steering 静默失效”的守卫
-  #   mtwifi-cfg 1-5            802.11k/11v 默认开启：DAT 默认值 RRMEnable=1、WNMEnable=1
+  #   mtwifi-cfg 1-7            802.11k/11v 默认开启：DAT 默认值 RRMEnable=1、WNMEnable=1；
+  #                             1-7 还带出厂信道/带宽（2g 固定 6/HE20、5g 固定 149/HE80，
+  #                             真机卡顿的根因，细节见 README「出厂信道与带宽」一节）
   #   luci-app-mtwifi-cfg 2     同上，LuCI 里 802.11v 默认勾上，保存时不会写回 ieee80211v=0
   #   wifi-dats 2               出厂 DAT 里同步写上 WNMEnable=1
   # 工具链缓存或旧 ipk 混进来就会静默回退成“能发版但设备照旧发烧”，这里直接变红。
@@ -63,7 +65,7 @@ env:
   # strict 下白跑一趟编译。（`base-files - 1-r0-<rev>` 里那个 r 来自 revision 字符串本身。）
   # LuCI 包例外：luci.mk 里是 `VERSION := $(PKG_VERSION)`，抬 PKG_RELEASE 不会出现在清单上，
   # 想让 LuCI 侧的改动在 manifest 里可见只能抬 PKG_VERSION（所以写 luci-app-mtwifi-cfg=2）。
-  RELEASE_CHECK_PACKAGES: mtk-wappd=7.6.7.3-2 mtk-bndstrg=7.6.7.3-3 mtwifi-cfg=1-5 luci-app-mtwifi-cfg=2 wifi-dats=2
+  RELEASE_CHECK_PACKAGES: mtk-wappd=7.6.7.3-2 mtk-bndstrg=7.6.7.3-3 mtwifi-cfg=1-7 luci-app-mtwifi-cfg=2 wifi-dats=2
   TZ: Asia/Shanghai
 
 jobs:
