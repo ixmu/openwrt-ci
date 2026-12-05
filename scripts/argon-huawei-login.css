@@ -21,6 +21,14 @@
  * 页脚（Powered by LuCI / ArgonTheme vX / 固件版本）整块隐藏：企业设备的用户端
  * 登录页不对外暴露上游软件和版本号，需要看版本可以进后台或 /cgi-bin/luci/admin。
  *
+ * argon 3.x 那一侧按上游现况核过（LiBwrt 6.x 走的就是这条）：登录页 DOM 是
+ *   <div class="login-page" data-login-style="classic|centered"> → <main class="login-container">
+ *   → <div class="login-form"> + 同级的 <footer>
+ * 页脚照样在 .login-container 里面，所以隐藏页脚那一条两边通吃；data-login-style 恒存在
+ * （没装 luci-app-argon-config 时固定 classic），带该属性的变体不是可选项。上游没有占用
+ * .login-page::before（只有 .input-group::before），品牌栏借它安全；3.x 的壁纸层类名是
+ * .argon-background-layer / .argon-background-media / .video，也在下面那组 display:none 里。
+ *
  * 已知代价（有意为之）：装了 luci-app-argon-config 之后，「登录页样式 / 登录页
  * 壁纸 / 登录页毛玻璃」三项对登录页不再有效果（这里把外观固定成下面的样子），
  * 后台页面的壁纸、毛玻璃、配色照常生效。

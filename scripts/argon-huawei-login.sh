@@ -21,6 +21,11 @@
 #
 # 因此模板文件按「存在哪个就补哪个」处理，两个都在就两个都补（运行时用哪套取决于
 # LuCI 版本，补全才不会因为走了另一套而漏掉样式）。
+#
+# 调用方：Immortalwrt-MT7981-5.4（21.02 feeds 的 argon 2.3.1，走 .htm）与
+# LiBwrt-IPQ60XX-6.12（scripts/libwrt.sh 浅克隆的 argon master，走 .ut）两条工作流都
+# 调用本脚本，两边都用 .config 里的 CONFIG_PACKAGE_luci-theme-argon 当开关，没装主题就
+# 整个空操作，所以「装了 argon 就有同一套华为风登录页」这条对两条固件都成立。
 set -euo pipefail
 
 # ---------------------------------------------------------------- 前置检查 ---
@@ -43,9 +48,12 @@ if [ ! -f "$style_src" ]; then
 	exit 1
 fi
 
-# 给 ?v= 用的版本号：取样式内容的哈希，不取 mtime。外观没改时哈希不变、浏览器缓存继续
-# 生效；改过一笔 URL 立刻变，刷机后不会还端着一份旧 CSS 以为「样式没进去」。argon 2.x
-# 的 lua 模板没有求值能力，只能在打补丁这一步把哈希当字面量写进 <link>。
+# 给 ?v= 用的版本号：取样式内容的哈希。不管这一步的话，LuCI 的 luci.mk（SubstituteVersion，
+# 只 find *.htm）会把模板里每个 `<%=media%>/….css">` 统一追加成 `?v=$(PKG_VERSION)`：真机上
+# 那行 huawei-login.css?v=2.3.1 就是这么来的。主题包版本几乎不动，刷机后 URL 一个字都不变，
+# 浏览器于是继续端旧 CSS。我们先把 ?v= 写死之后，那条 sed 的正则反而匹配不上了（它要求 URL
+# 以 .css 收尾），不会被二次追加；哈希只随外观变 —— 没动外观 URL 不变（缓存继续生效），改过
+# 一笔立刻变。argon 2.x 的 lua 模板没有求值能力，只能在打补丁这一步写成字面量。
 style_ver=$(sha256sum "$style_src" 2>/dev/null | awk '{print substr($1, 1, 12)}' || true)
 if [ -z "$style_ver" ]; then
 	style_ver=$(stat -c %Y "$style_src" 2>/dev/null || echo 0)
@@ -102,8 +110,8 @@ while IFS= read -r theme; do
 
 	# --- argon 3.x：ucode 模板 ---
 	# head.ut 是登录页和后台共用的 <head>，所以包一层 is_login 判断，后台完全不沾。
-	# 版本号用上面算好的内容哈希；不用主题那套 stat(...).mtime，因为 cp 之后 mtime
-	# 就是构建时间，同一份样式重新编译也会变，白白让浏览器重新拉一次。
+	# .ut 落在 luci.mk SubstituteVersion 的范围之外（它只 find *.htm），版本号同样用上面
+	# 算好的内容哈希，和主题自己给 base.css 那串 mtime-ctime-size 各管各的。
 	head_ut="$theme/ucode/template/themes/argon/head.ut"
 	if [ -f "$head_ut" ]; then
 		anchor='<!-- Stylesheets -->'
