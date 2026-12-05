@@ -5,21 +5,34 @@ on:
   schedule:
     - cron: 0 19 * * *
 
+# 同一固件的构建排队执行：两次触发（定时/手动）不会并行抢占 runner，也不会互相覆盖 Release
+concurrency:
+  group: build-libwrt-ipq60xx-6-12
+  cancel-in-progress: false
+
+# 发布 Release 需要写权限；显式声明，避免仓库默认令牌权限被改成只读时最后一步才失败
+permissions:
+  contents: write
+
 env:
   REPO_URL: https://github.com/LiBwrt/openwrt-6.x.git
   REPO_BRANCH: 25.12-nss
   CONFIG_FILE: configs/ipq60xx-6.12.config
   DIY_SCRIPT: scripts/libwrt.sh
-  CLASH_KERNEL: amd64
   CACHE_TOOLCHAIN: true
   UPLOAD_BIN_DIR: false
   FIRMWARE_RELEASE: true
   FIRMWARE_TAG: LiBwrt-IPQ60XX-6.12
+  # 配置校验：make defconfig 后逐项核对 CONFIG_FILE 里请求的 =y/=m 是否真的编进了固件
+  # strict=立即失败（默认）  warn=只在 Job Summary 里报告  off=跳过
+  CONFIG_CHECK: strict
   TZ: Asia/Shanghai
 
 jobs:
   Build:
     runs-on: ubuntu-22.04
+    # 正常编译约 2-4 小时；卡死时提前放弃，别让任务挂满 6 小时后超时
+    timeout-minutes: 360
 
     steps:
     - name: Check Server Performance(检查服务器性能)
@@ -40,30 +53,29 @@ jobs:
       env:
         DEBIAN_FRONTEND: noninteractive
       run: |
+        # 依赖由 ImmortalWrt 官方脚本统一安装（gcc/clang/node/go/upx/po2lmo 等），这里只补它没装的包。
+        # 之前那份手写包清单几乎全部与脚本重复，还会用 apt 的 upx-ucl 2.x 覆盖脚本装的 upx 5.x。
         sudo bash -c 'bash <(curl -sL https://build-scripts.immortalwrt.org/init_build_environment.sh)'
-        sudo -E apt -yqq install dos2unix
-        sudo -E apt -yqq install libfuse-dev
+        sudo -E apt -yqq update
+        sudo -E apt -yqq install dos2unix libfuse-dev libncurses5-dev libncursesw5-dev
+        # 与 MT7981 工作流保持一致：清掉 runner 里用不到的预装内容，给 6.12 源码树腾空间
+        # 注意不要连 llvm/clang 一起 purge，6.12 的 eBPF 相关包会用到
+        sudo -E apt -yqq purge azure-cli ghc* zulu* firefox google* dotnet* powershell openjdk* mongodb* moby* || true
+        sudo -E systemctl daemon-reload
         sudo -E apt -yqq autoremove --purge
         sudo -E apt -yqq autoclean
         sudo -E apt -yqq clean
-        sudo apt install -y ack antlr3 asciidoc autoconf automake autopoint binutils bison build-essential \
-         bzip2 ccache cmake cpio curl device-tree-compiler fastjar flex gawk gettext gcc-multilib g++-multilib \
-         git gperf haveged help2man intltool libc6-dev-i386 libelf-dev libglib2.0-dev libgmp3-dev libltdl-dev \
-         libmpc-dev libmpfr-dev libncurses5-dev libncursesw5-dev libreadline-dev libfuse-dev libssl-dev libtool lrzsz \
-         genisoimage msmtp nano ninja-build p7zip p7zip-full patch pkgconf python3 python3-pip libpython3-dev qemu-utils \
-         rsync scons squashfs-tools subversion swig texinfo uglifyjs upx-ucl unzip vim wget xmlto xxd zlib1g-dev
-        sudo -E systemctl daemon-reload
         sudo timedatectl set-timezone "$TZ"
 
     - name: Combine Disks(合并磁盘)
-      uses: easimon/maximize-build-space@master
+      uses: easimon/maximize-build-space@v10
       with:
         swap-size-mb: 1024
         temp-reserve-mb: 100
         root-reserve-mb: 1024
 
     - name: Checkout
-      uses: actions/checkout@main
+      uses: actions/checkout@v4
 
     - name: Clone Source Code(克隆源代码)
       run: |
@@ -78,15 +90,30 @@ jobs:
       run: |
         SOURCE_REPO="$(echo $REPO_URL | awk -F '/' '{print $(NF)}')"
         echo "SOURCE_REPO=$SOURCE_REPO" >> $GITHUB_ENV
-        DEVICE_TARGET=$(cat $CONFIG_FILE | grep CONFIG_TARGET_BOARD | awk -F '"' '{print $2}')
+
+        # 同时兼容完整 dump（CONFIG_TARGET_BOARD="qualcommax"）与精简写法
+        # （CONFIG_TARGET_qualcommax=y + CONFIG_TARGET_qualcommax_ipq60xx=y）
+        DEVICE_TARGET=$(grep -oP '^CONFIG_TARGET_BOARD="\K[^"]+' "$CONFIG_FILE" || true)
+        DEVICE_SUBTARGET=$(grep -oP '^CONFIG_TARGET_SUBTARGET="\K[^"]+' "$CONFIG_FILE" || true)
+        if [ -z "$DEVICE_TARGET" ] || [ -z "$DEVICE_SUBTARGET" ]; then
+          pair=$(grep -oP '^CONFIG_TARGET_\K[a-z0-9]+_[a-z0-9]+(?==y$)' "$CONFIG_FILE" | head -n1 || true)
+          DEVICE_TARGET="${DEVICE_TARGET:-${pair%%_*}}"
+          DEVICE_SUBTARGET="${DEVICE_SUBTARGET:-${pair#*_}}"
+        fi
+        # 这两个变量参与工具链缓存的 mixkey；为空会让不同机型共用同一份缓存
+        if [ -z "$DEVICE_TARGET" ] || [ -z "$DEVICE_SUBTARGET" ]; then
+          echo "::error title=无法识别机型::$CONFIG_FILE 里找不到 CONFIG_TARGET_BOARD/CONFIG_TARGET_SUBTARGET"
+          exit 1
+        fi
         echo "DEVICE_TARGET=$DEVICE_TARGET" >> $GITHUB_ENV
-        DEVICE_SUBTARGET=$(cat $CONFIG_FILE | grep CONFIG_TARGET_SUBTARGET | awk -F '"' '{print $2}')
         echo "DEVICE_SUBTARGET=$DEVICE_SUBTARGET" >> $GITHUB_ENV
 
     - name: Cache Toolchain(缓存工具链)
       if: env.CACHE_TOOLCHAIN == 'true'
+      # 该 Action 不发版本标签，只能跟随 @main
       uses: HiGarfield/cachewrtbuild@main
       with:
+        # 只缓存 toolchain；ccache 关闭（跨分支复用意义不大且容易串味）
         ccache: false
         mixkey: ${{ env.SOURCE_REPO }}-${{ env.REPO_BRANCH }}-${{ env.DEVICE_TARGET }}-${{ env.DEVICE_SUBTARGET }}
         prefix: ${{ env.OPENWRT_PATH }}
@@ -98,13 +125,51 @@ jobs:
         ./scripts/feeds install -a
   
     - name: Load Custom Configuration(加载自定义配置)
-      run: |  
-        cd $OPENWRT_PATH
-        chmod +x $GITHUB_WORKSPACE/$DIY_SCRIPT
-        $GITHUB_WORKSPACE/$DIY_SCRIPT
-        
-        cp $GITHUB_WORKSPACE/$CONFIG_FILE .config 
+      run: |
+        cd "$OPENWRT_PATH"
+        # 先放配置文件再跑 diy 脚本：脚本里追加的 CONFIG_xxx 不会被随后的 cp 覆盖掉
+        cp "$GITHUB_WORKSPACE/$CONFIG_FILE" .config
+        chmod +x "$GITHUB_WORKSPACE/$DIY_SCRIPT"
+        "$GITHUB_WORKSPACE/$DIY_SCRIPT"
         make defconfig
+
+    - name: Check Configuration(校验配置是否生效)
+      run: |
+        cd "$OPENWRT_PATH"
+        if [ "$CONFIG_CHECK" = off ]; then
+          echo "CONFIG_CHECK=off，跳过配置校验"
+          exit 0
+        fi
+
+        want=$(grep -oP '^CONFIG_[A-Za-z0-9_.+-]+=(y|m)$' "$GITHUB_WORKSPACE/$CONFIG_FILE" | LC_ALL=C sort -u)
+        have=$(grep -oP '^CONFIG_[A-Za-z0-9_.+-]+=(y|m)$' .config | LC_ALL=C sort -u)
+        dropped=$(comm -23 <(printf '%s\n' "$want") <(printf '%s\n' "$have"))
+
+        total=$(printf '%s\n' "$want" | grep -c . || true)
+        lost=$(printf '%s\n' "$dropped" | grep -c . || true)
+        echo "配置校验：$CONFIG_FILE 请求 $total 项 =y/=m，make defconfig 后未生效 $lost 项"
+        if [ "$lost" -eq 0 ]; then
+          echo "✅ 全部生效"
+          exit 0
+        fi
+
+        printf '%s\n' "$dropped" | sed 's/^/  ✗ /'
+        {
+          echo "### ⚠️ ${{ env.FIRMWARE_TAG }} 配置校验：$lost/$total 项未生效"
+          echo
+          echo '源码分支 `${{ env.REPO_BRANCH }}` 里这些开关没能编进固件，通常是上游改名、删包或依赖不满足：'
+          echo
+          echo '```'
+          printf '%s\n' "$dropped"
+          echo '```'
+        } >> "$GITHUB_STEP_SUMMARY"
+
+        if [ "$CONFIG_CHECK" = warn ]; then
+          echo "::warning title=配置未生效::$lost 项配置在 make defconfig 后丢失（详见 Job Summary），CONFIG_CHECK=warn 继续构建"
+        else
+          echo "::error title=配置未生效::$lost 项配置在 make defconfig 后丢失，提前终止以免白等数小时（详见 Job Summary）"
+          exit 1
+        fi
 
     - name: Download DL Package(下载DL软件包)
       run: |
@@ -116,12 +181,13 @@ jobs:
     - name: Compile Firmware(开始编译固件)
       id: compile
       run: |
-        cd $OPENWRT_PATH
+        cd "$OPENWRT_PATH"
         echo -e "$(nproc) thread compile"
-        make -j$(nproc) || make -j1 || make -j1 V=s
-        echo "status=success" >> $GITHUB_OUTPUT
-        echo "DATE=$(date +"%Y-%m-%d %H:%M:%S")" >> $GITHUB_ENV
-        echo "FILE_DATE=$(date +"%Y.%m.%d")" >> $GITHUB_ENV
+        # 并行编译失败时退化成单线程 + 详细日志重跑，便于定位；-j$(nproc) 下 V=s 会把日志刷爆并拖慢编译
+        make -j"$(nproc)" || make -j1 V=s
+        echo "status=success" >> "$GITHUB_OUTPUT"
+        echo "DATE=$(date +"%Y-%m-%d %H:%M:%S")" >> "$GITHUB_ENV"
+        echo "FILE_DATE=$(date +"%Y.%m.%d")" >> "$GITHUB_ENV"
 
     - name: Check Space Usage(检查空间使用情况)
       if: (!cancelled())
@@ -129,7 +195,7 @@ jobs:
 
     - name: Upload Bin Directory(上传固件)
       if: steps.compile.outputs.status == 'success' && env.UPLOAD_BIN_DIR == 'true'
-      uses: actions/upload-artifact@main
+      uses: actions/upload-artifact@v4
       with:
         name: ${{ env.SOURCE_REPO }}-bin-${{ env.DEVICE_TARGET }}-${{ env.DEVICE_SUBTARGET }}-${{ env.FILE_DATE }}
         path: ${{ env.OPENWRT_PATH }}/bin
@@ -137,18 +203,32 @@ jobs:
     - name: Organize Files(整理文件)
       if: steps.compile.outputs.status == 'success'
       run: |
-        cd $OPENWRT_PATH/bin/targets/*/*
+        cd "$OPENWRT_PATH"/bin/targets/*/*
+        [ -f sha256sums ] || { echo "::error title=没有编译产物::$PWD 下缺少 sha256sums，编译很可能没出镜像"; exit 1; }
         cat sha256sums
-        echo "VERSION_KERNEL=$(find -type f -name "*.manifest" -exec grep -oP '^kernel - \K.*?(?=~|-\d+-)' {} \;)" >> $GITHUB_ENV
-        cp $OPENWRT_PATH/.config build.config
-        mv -f $OPENWRT_PATH/bin/packages/*/*/*.apk packages
+        # 内核版本取自 manifest；多个 manifest 时只取第一个，避免整段塞进 GITHUB_ENV
+        VERSION_KERNEL=$(find . -type f -name '*.manifest' -exec grep -hoP '^kernel - \K.*?(?=~|-\d+-)' {} \; | head -n1)
+        echo "VERSION_KERNEL=${VERSION_KERNEL:-unknown}" >> "$GITHUB_ENV"
+        cp "$OPENWRT_PATH/.config" build.config
+        mkdir -p packages
+        # 25.x 用 apk 打包；若源码换回 21.02/23.05 需要改成 *.ipk
+        mv -f "$OPENWRT_PATH"/bin/packages/*/*/*.apk packages || { echo "::error title=缺少软件包::$PWD 下找不到 bin/packages/*/*/*.apk"; exit 1; }
         tar -zcf Packages.tar.gz packages
         rm -rf packages feeds.buildinfo version.buildinfo
-        echo "FIRMWARE_PATH=$PWD" >> $GITHUB_ENV
+        # 至少有一个大于 1MiB 的镜像，否则 Release 会被发布成没有资产的空气贴
+        find . -maxdepth 1 -type f -size +1M | grep -q . || { echo "::error title=固件镜像为空::$PWD 下没有大于 1MiB 的镜像文件"; exit 1; }
+        {
+          echo "### 📦 ${{ env.FIRMWARE_TAG }} ${{ env.FILE_DATE }} 固件产物"
+          echo
+          echo "| 文件 | 大小 |"
+          echo "| :-- | --: |"
+          find . -maxdepth 1 -type f -size +1M -printf '%s\t%f\n' | sort -nr | awk -F'\t' '{printf "| `%s` | %.1f MiB |\n", $2, $1/1048576}'
+        } >> "$GITHUB_STEP_SUMMARY"
+        echo "FIRMWARE_PATH=$PWD" >> "$GITHUB_ENV"
 
     - name: Upload Firmware To Artifact(将固件上传到Artifact)
       if: steps.compile.outputs.status == 'success' && env.FIRMWARE_RELEASE != 'true'
-      uses: actions/upload-artifact@main
+      uses: actions/upload-artifact@v4
       with:
         name: ${{ env.SOURCE_REPO }}-firmware-${{ env.DEVICE_TARGET }}-${{ env.DEVICE_SUBTARGET }}-${{ env.FILE_DATE }}
         path: ${{ env.FIRMWARE_PATH }}

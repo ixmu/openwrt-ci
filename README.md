@@ -8,9 +8,32 @@
 ## 项目说明 [![](https://img.shields.io/badge/-项目基本介绍-FFFFFF.svg)](#项目说明-)
 
 - 固件默认管理地址：`192.168.1.1` 默认用户：`root` 默认密码：`password`
-- 源码：[LiBwrt](https://github.com/LiBwrt-op/openwrt-6.x)
+- 源码：[LiBwrt](https://github.com/LiBwrt/openwrt-6.x)
 - 源码：[immortalwrt](https://github.com/immortalwrt/immortalwrt)
 - 云编译来源：https://github.com/haiibo/OpenWrt
+
+## CI 构建说明 [![](https://img.shields.io/badge/-工作流参数-FFFFFF.svg)](#ci-构建说明-)
+
+| 工作流 | 触发 | 源码 / 分支 | 配置文件 | 定制脚本 | Release Tag |
+| :-- | :-- | :-- | :-- | :-- | :-- |
+| `Immortalwrt-MT7981-5.4.yml` | 每天 03:00（Asia/Shanghai）、push、手动 | `ixmu/immortalwrt-mt798x` @ `codex/mtk-wappd-roaming`（PR 合入后改回 `openwrt-21.02`） | `configs/mt7981-5.4.config` | `scripts/immortalwrt.sh` | `Immortalwrt-MT7981-5.4` |
+| `LiBwrt-IPQ60XX-6.12.yml` | 每天 03:00（Asia/Shanghai）、手动 | `LiBwrt/openwrt-6.x` @ `25.12-nss` | `configs/ipq60xx-6.12.config` | `scripts/libwrt.sh` | `LiBwrt-IPQ60XX-6.12` |
+
+工作流里可调的开关：
+
+- `CACHE_TOOLCHAIN`：是否用 `HiGarfield/cachewrtbuild` 缓存 toolchain。**缓存 key 不包含 `.config`**，只由 `REPO_BRANCH` + 机型决定，改配置不会让缓存失效。
+- `UPLOAD_BIN_DIR` / `FIRMWARE_RELEASE`：产物传 Artifact 还是直接发 Release。
+- `CONFIG_CHECK`：`make defconfig` 之后逐项核对 `CONFIG_FILE` 里请求的 `=y`/`=m` 是否仍然生效。
+  - `strict`（默认）：有丢失就立刻失败，避免白等几个小时后才发现插件没编进去；
+  - `warn`：只在 Job Summary 与注解里报告；`off`：跳过。
+  - 上游改名/删包导致 nightly 突然变红时，先按 Summary 的清单清理 config，再考虑临时用 `warn`。
+
+其它固定行为：
+
+- 每个工作流带 `concurrency` 排队，`timeout-minutes: 360`，`permissions: contents: write`（发布 Release 用）。
+- `Organize Files` 会校验 `sha256sums`、软件包目录和镜像是否真的存在，并在 run 页面的 **Job Summary** 列出产物清单（文件名 + 大小）。
+- `MT7981` 的 push 触发带 `paths` 过滤：只有工作流、`configs/mt7981-5.4.config`、`scripts/immortalwrt.sh` 变动才会重新编译。
+- 新增机型时请在 config 顶部写上 `CONFIG_TARGET_BOARD` / `CONFIG_TARGET_SUBTARGET`（工作流靠它们拼缓存 key 和产物名）。
 
 ## 固件下载 [![](https://img.shields.io/badge/-编译状态及下载链接-FFFFFF.svg)](#固件下载-)
 
@@ -28,7 +51,7 @@
 3. 插件对应名称及功能请参考恩山网友帖子：[Applications 添加插件应用说明](https://www.right.com.cn/forum/thread-3682029-1-1.html)
 4. 如需修改默认 IP、添加或删除插件包以及一些其他设置请在 `diy-script.sh` 文件内修改
 5. 添加或修改 `xx.yml` 文件，最后点击 `Actions` 运行要编译的 `workflow` 即可开始编译
-6. 编译大概需要3-5小时，编译完成后在仓库主页 [Releases](https://github.com/haiibo/OpenWrt/releases) 对应 Tag 标签内下载固件
+6. 编译大概需要3-5小时，编译完成后在仓库主页 [Releases](https://github.com/ixmu/openwrt-ci/releases) 对应 Tag 标签内下载固件
 
 如果你觉得修改 config 文件麻烦，那么你可以点击此处尝试本地提取 https://github.com/LiBwrt/openwrt-6.x
 

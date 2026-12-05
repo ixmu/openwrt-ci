@@ -5,8 +5,22 @@ on:
   push:
     branches:
       - main
+    # 只让影响编译结果的文件变动触发构建，改文档不会白烧一次数小时的构建
+    paths:
+      - .github/workflows/Immortalwrt-MT7981-5.4.yml
+      - configs/mt7981-5.4.config
+      - scripts/immortalwrt.sh
   schedule:
     - cron: 0 19 * * *
+
+# 同一固件的构建排队执行：定时任务与 push 同时触发时不会并行抢占 runner，也不会互相覆盖 Release
+concurrency:
+  group: build-immortalwrt-mt7981-5.4
+  cancel-in-progress: false
+
+# 发布 Release 需要写权限；显式声明，避免仓库默认令牌权限被改成只读时最后一步才失败
+permissions:
+  contents: write
 
 env:
   REPO_URL: https://github.com/ixmu/immortalwrt-mt798x.git
@@ -14,16 +28,20 @@ env:
   REPO_BRANCH: codex/mtk-wappd-roaming
   CONFIG_FILE: configs/mt7981-5.4.config
   DIY_SCRIPT: scripts/immortalwrt.sh
-  CLASH_KERNEL: amd64
   CACHE_TOOLCHAIN: true
   UPLOAD_BIN_DIR: false
   FIRMWARE_RELEASE: true
   FIRMWARE_TAG: Immortalwrt-MT7981-5.4
+  # 配置校验：make defconfig 后逐项核对 CONFIG_FILE 里请求的 =y/=m 是否真的编进了固件
+  # strict=立即失败（默认）  warn=只在 Job Summary 里报告  off=跳过
+  CONFIG_CHECK: strict
   TZ: Asia/Shanghai
 
 jobs:
   Build:
     runs-on: ubuntu-22.04
+    # 正常编译约 2-4 小时；卡死时提前放弃，别让任务挂满 6 小时后超时
+    timeout-minutes: 360
 
     steps:
     - name: Check Server Performance(检查服务器性能)
@@ -53,14 +71,14 @@ jobs:
         sudo timedatectl set-timezone "$TZ"
 
     - name: Combine Disks(合并磁盘)
-      uses: easimon/maximize-build-space@master
+      uses: easimon/maximize-build-space@v10
       with:
         swap-size-mb: 1024
         temp-reserve-mb: 100
         root-reserve-mb: 1024
 
     - name: Checkout（同步仓库内容）
-      uses: actions/checkout@main
+      uses: actions/checkout@v4
 
     - name: Clone Source Code(克隆源代码)
       run: |
@@ -75,15 +93,30 @@ jobs:
       run: |
         SOURCE_REPO="$(echo $REPO_URL | awk -F '/' '{print $(NF)}')"
         echo "SOURCE_REPO=$SOURCE_REPO" >> $GITHUB_ENV
-        DEVICE_TARGET=$(cat $CONFIG_FILE | grep CONFIG_TARGET_BOARD | awk -F '"' '{print $2}')
+
+        # 同时兼容完整 dump（CONFIG_TARGET_BOARD="qualcommax"）与精简写法
+        # （CONFIG_TARGET_qualcommax=y + CONFIG_TARGET_qualcommax_ipq60xx=y）
+        DEVICE_TARGET=$(grep -oP '^CONFIG_TARGET_BOARD="\K[^"]+' "$CONFIG_FILE" || true)
+        DEVICE_SUBTARGET=$(grep -oP '^CONFIG_TARGET_SUBTARGET="\K[^"]+' "$CONFIG_FILE" || true)
+        if [ -z "$DEVICE_TARGET" ] || [ -z "$DEVICE_SUBTARGET" ]; then
+          pair=$(grep -oP '^CONFIG_TARGET_\K[a-z0-9]+_[a-z0-9]+(?==y$)' "$CONFIG_FILE" | head -n1 || true)
+          DEVICE_TARGET="${DEVICE_TARGET:-${pair%%_*}}"
+          DEVICE_SUBTARGET="${DEVICE_SUBTARGET:-${pair#*_}}"
+        fi
+        # 这两个变量参与工具链缓存的 mixkey；为空会让不同机型共用同一份缓存
+        if [ -z "$DEVICE_TARGET" ] || [ -z "$DEVICE_SUBTARGET" ]; then
+          echo "::error title=无法识别机型::$CONFIG_FILE 里找不到 CONFIG_TARGET_BOARD/CONFIG_TARGET_SUBTARGET"
+          exit 1
+        fi
         echo "DEVICE_TARGET=$DEVICE_TARGET" >> $GITHUB_ENV
-        DEVICE_SUBTARGET=$(cat $CONFIG_FILE | grep CONFIG_TARGET_SUBTARGET | awk -F '"' '{print $2}')
         echo "DEVICE_SUBTARGET=$DEVICE_SUBTARGET" >> $GITHUB_ENV
 
     - name: Cache Toolchain(缓存工具链)
       if: env.CACHE_TOOLCHAIN == 'true'
+      # 该 Action 不发版本标签，只能跟随 @main
       uses: HiGarfield/cachewrtbuild@main
       with:
+        # 只缓存 toolchain；ccache 关闭（跨分支复用意义不大且容易串味）
         ccache: false
         mixkey: ${{ env.SOURCE_REPO }}-${{ env.REPO_BRANCH }}-${{ env.DEVICE_TARGET }}-${{ env.DEVICE_SUBTARGET }}
         prefix: ${{ env.OPENWRT_PATH }}
@@ -96,13 +129,51 @@ jobs:
   
     - name: Load Custom Configuration(加载自定义配置)
       run: |
-        cd $OPENWRT_PATH
-        chmod +x $GITHUB_WORKSPACE/$DIY_SCRIPT
-        $GITHUB_WORKSPACE/$DIY_SCRIPT
+        cd "$OPENWRT_PATH"
+        # 先放配置文件再跑 diy 脚本：脚本里追加的 CONFIG_xxx 不会被随后的 cp 覆盖掉
+        cp "$GITHUB_WORKSPACE/$CONFIG_FILE" .config
+        chmod +x "$GITHUB_WORKSPACE/$DIY_SCRIPT"
+        "$GITHUB_WORKSPACE/$DIY_SCRIPT"
+        make defconfig
 
-        cp $GITHUB_WORKSPACE/$CONFIG_FILE .config 
-        make defconfig >>/dev/null
-        
+    - name: Check Configuration(校验配置是否生效)
+      run: |
+        cd "$OPENWRT_PATH"
+        if [ "$CONFIG_CHECK" = off ]; then
+          echo "CONFIG_CHECK=off，跳过配置校验"
+          exit 0
+        fi
+
+        want=$(grep -oP '^CONFIG_[A-Za-z0-9_.+-]+=(y|m)$' "$GITHUB_WORKSPACE/$CONFIG_FILE" | LC_ALL=C sort -u)
+        have=$(grep -oP '^CONFIG_[A-Za-z0-9_.+-]+=(y|m)$' .config | LC_ALL=C sort -u)
+        dropped=$(comm -23 <(printf '%s\n' "$want") <(printf '%s\n' "$have"))
+
+        total=$(printf '%s\n' "$want" | grep -c . || true)
+        lost=$(printf '%s\n' "$dropped" | grep -c . || true)
+        echo "配置校验：$CONFIG_FILE 请求 $total 项 =y/=m，make defconfig 后未生效 $lost 项"
+        if [ "$lost" -eq 0 ]; then
+          echo "✅ 全部生效"
+          exit 0
+        fi
+
+        printf '%s\n' "$dropped" | sed 's/^/  ✗ /'
+        {
+          echo "### ⚠️ ${{ env.FIRMWARE_TAG }} 配置校验：$lost/$total 项未生效"
+          echo
+          echo '源码分支 `${{ env.REPO_BRANCH }}` 里这些开关没能编进固件，通常是上游改名、删包或依赖不满足：'
+          echo
+          echo '```'
+          printf '%s\n' "$dropped"
+          echo '```'
+        } >> "$GITHUB_STEP_SUMMARY"
+
+        if [ "$CONFIG_CHECK" = warn ]; then
+          echo "::warning title=配置未生效::$lost 项配置在 make defconfig 后丢失（详见 Job Summary），CONFIG_CHECK=warn 继续构建"
+        else
+          echo "::error title=配置未生效::$lost 项配置在 make defconfig 后丢失，提前终止以免白等数小时（详见 Job Summary）"
+          exit 1
+        fi
+
     - name: Download DL Package(下载DL软件包)
       run: |
         cd $OPENWRT_PATH
@@ -113,12 +184,13 @@ jobs:
     - name: Compile Firmware(开始编译固件)
       id: compile
       run: |
-        cd $OPENWRT_PATH
+        cd "$OPENWRT_PATH"
         echo -e "$(nproc) thread compile"
-        make -j$(nproc) V=s || make -j1 || make -j1 V=s
-        echo "status=success" >> $GITHUB_OUTPUT
-        echo "DATE=$(date +"%Y-%m-%d %H:%M:%S")" >> $GITHUB_ENV
-        echo "FILE_DATE=$(date +"%Y.%m.%d")" >> $GITHUB_ENV
+        # 并行编译失败时退化成单线程 + 详细日志重跑，便于定位；-j$(nproc) 下 V=s 会把日志刷爆并拖慢编译
+        make -j"$(nproc)" || make -j1 V=s
+        echo "status=success" >> "$GITHUB_OUTPUT"
+        echo "DATE=$(date +"%Y-%m-%d %H:%M:%S")" >> "$GITHUB_ENV"
+        echo "FILE_DATE=$(date +"%Y.%m.%d")" >> "$GITHUB_ENV"
 
     - name: Check Space Usage(检查空间使用情况)
       if: (!cancelled())
@@ -126,7 +198,7 @@ jobs:
 
     - name: Upload Bin Directory(上传固件)
       if: steps.compile.outputs.status == 'success' && env.UPLOAD_BIN_DIR == 'true'
-      uses: actions/upload-artifact@main
+      uses: actions/upload-artifact@v4
       with:
         name: ${{ env.SOURCE_REPO }}-bin-${{ env.DEVICE_TARGET }}-${{ env.DEVICE_SUBTARGET }}-${{ env.FILE_DATE }}
         path: ${{ env.OPENWRT_PATH }}/bin
@@ -134,17 +206,29 @@ jobs:
     - name: Organize Files(整理文件)
       if: steps.compile.outputs.status == 'success'
       run: |
-        cd $OPENWRT_PATH/bin/targets/*/*
+        cd "$OPENWRT_PATH"/bin/targets/*/*
+        [ -f sha256sums ] || { echo "::error title=没有编译产物::$PWD 下缺少 sha256sums，编译很可能没出镜像"; exit 1; }
         cat sha256sums
-        cp $OPENWRT_PATH/.config build.config
-        mv -f $OPENWRT_PATH/bin/packages/*/*/*.ipk packages
+        cp "$OPENWRT_PATH/.config" build.config
+        mkdir -p packages
+        # 21.02 仍是 ipk；若源码升到 24.10+ 需改成 *.apk 并同步 feeds 安装方式
+        mv -f "$OPENWRT_PATH"/bin/packages/*/*/*.ipk packages || { echo "::error title=缺少软件包::$PWD 下找不到 bin/packages/*/*/*.ipk"; exit 1; }
         tar -zcf Packages.tar.gz packages
         rm -rf packages feeds.buildinfo version.buildinfo
-        echo "FIRMWARE_PATH=$PWD" >> $GITHUB_ENV
+        # 至少有一个大于 1MiB 的镜像，否则 Release 会被发布成没有资产的空气贴
+        find . -maxdepth 1 -type f -size +1M | grep -q . || { echo "::error title=固件镜像为空::$PWD 下没有大于 1MiB 的镜像文件"; exit 1; }
+        {
+          echo "### 📦 ${{ env.FIRMWARE_TAG }} ${{ env.FILE_DATE }} 固件产物"
+          echo
+          echo "| 文件 | 大小 |"
+          echo "| :-- | --: |"
+          find . -maxdepth 1 -type f -size +1M -printf '%s\t%f\n' | sort -nr | awk -F'\t' '{printf "| `%s` | %.1f MiB |\n", $2, $1/1048576}'
+        } >> "$GITHUB_STEP_SUMMARY"
+        echo "FIRMWARE_PATH=$PWD" >> "$GITHUB_ENV"
 
     - name: Upload Firmware To Artifact(将固件上传到Artifact)
       if: steps.compile.outputs.status == 'success' && env.FIRMWARE_RELEASE != 'true'
-      uses: actions/upload-artifact@main
+      uses: actions/upload-artifact@v4
       with:
         name: ${{ env.SOURCE_REPO }}-firmware-${{ env.DEVICE_TARGET }}-${{ env.DEVICE_SUBTARGET }}-${{ env.FILE_DATE }}
         path: ${{ env.FIRMWARE_PATH }}

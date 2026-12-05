@@ -5,20 +5,30 @@ on:
   schedule:
     - cron: 0 3 * * *
 
+# 两个清理 Action 都需要写权限：删运行记录要 actions:write，删 Release/Tag 要 contents:write
+permissions:
+  actions: write
+  contents: write
+
+concurrency:
+  group: delete-old-workflows
+  cancel-in-progress: true
+
 jobs:
   Cleaning:
     runs-on: ubuntu-22.04
+    timeout-minutes: 15
 
     steps:
     - name: Delete Old Workflows
-      uses: Mattraks/delete-workflow-runs@main
+      uses: Mattraks/delete-workflow-runs@v2.1.0
       with:
         token: ${{ secrets.GITHUB_TOKEN }}
         retain_days: 2
         keep_minimum_runs: 0
 
     - name: Delete Old Releases
-      uses: dev-drprasad/delete-older-releases@master
+      uses: dev-drprasad/delete-older-releases@v0.3.4
       with:
         keep_latest: 15
         delete_tags: true
