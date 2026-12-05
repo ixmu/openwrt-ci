@@ -143,34 +143,63 @@ jobs:
           echo "CONFIG_CHECK=off，跳过配置校验"
           exit 0
         fi
+        [ -f "$GITHUB_WORKSPACE/$CONFIG_FILE" ] || { echo "::error title=配置缺失::找不到 $CONFIG_FILE"; exit 1; }
+        [ -f .config ] || { echo "::error title=defconfig 未生成 .config::Load Custom Configuration 步骤可能没跑成功"; exit 1; }
 
+        # 只比较 =y/=m 两类开关项：改字符串值、关闭项（is not set）都忽略。
+        # 按“开关名”判断是否丢失，按“整行”判断是否改了值：
+        #   丢失 = 请求过、defconfig 后连 =y/=m 都没有       -> 上游改名/删包/依赖不满足，strict 下失败
+        #   改值 = 仍在固件里，只是 =y 与 =m 互换（被 select 强制内置或被依赖模块化）-> 只报告，不失败
         want=$(grep -oP '^CONFIG_[A-Za-z0-9_.+-]+=(y|m)$' "$GITHUB_WORKSPACE/$CONFIG_FILE" | LC_ALL=C sort -u)
         have=$(grep -oP '^CONFIG_[A-Za-z0-9_.+-]+=(y|m)$' .config | LC_ALL=C sort -u)
-        dropped=$(comm -23 <(printf '%s\n' "$want") <(printf '%s\n' "$have"))
+        want_names=$(printf '%s\n' "$want" | sed 's/=[ym]$//' | grep . | LC_ALL=C sort -u)
+        have_names=$(printf '%s\n' "$have" | sed 's/=[ym]$//' | grep . | LC_ALL=C sort -u)
+        lost=$(comm -23 <(printf '%s\n' "$want_names") <(printf '%s\n' "$have_names"))
+        drift=$(comm -23 <(printf '%s\n' "$want") <(printf '%s\n' "$have") | sed 's/=[ym]$//' \
+                | grep . | LC_ALL=C sort -u | comm -12 - <(printf '%s\n' "$have_names"))
 
-        total=$(printf '%s\n' "$want" | grep -c . || true)
-        lost=$(printf '%s\n' "$dropped" | grep -c . || true)
-        echo "配置校验：$CONFIG_FILE 请求 $total 项 =y/=m，make defconfig 后未生效 $lost 项"
-        if [ "$lost" -eq 0 ]; then
-          echo "✅ 全部生效"
+        total=$(printf '%s\n' "$want_names" | grep -c . || true)
+        lost_count=$(printf '%s\n' "$lost" | grep -c . || true)
+        drift_count=$(printf '%s\n' "$drift" | grep -c . || true)
+        echo "配置校验：$CONFIG_FILE 请求 $total 项 =y/=m，未生效 $lost_count 项，改值 $drift_count 项"
+        if [ "$total" -eq 0 ]; then
+          echo "::warning title=配置里没有开关项::$CONFIG_FILE 里没有任何 =y/=m 开关，校验跳过（文件名或路径写错了？）"
           exit 0
         fi
 
-        printf '%s\n' "$dropped" | sed 's/^/  ✗ /'
+        if [ "$drift_count" -ne 0 ]; then
+          printf '%s\n' "$drift" | sed 's/^/  ~ /'
+          {
+            echo "### 🔁 ${{ env.FIRMWARE_TAG }} 配置改值：$drift_count 项"
+            echo
+            echo '这些开关仍然会编进固件，只是 =y/=m 与请求不同（通常是被别的选项 select 成内置，或依赖被拆成模块），不影响功能：'
+            echo
+            echo '```'
+            printf '%s\n' "$drift"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+        fi
+
+        if [ "$lost_count" -eq 0 ]; then
+          echo "✅ 请求的开关全部生效"
+          exit 0
+        fi
+
+        printf '%s\n' "$lost" | sed 's/^/  ✗ /'
         {
-          echo "### ⚠️ ${{ env.FIRMWARE_TAG }} 配置校验：$lost/$total 项未生效"
+          echo "### ⚠️ ${{ env.FIRMWARE_TAG }} 配置校验：$lost_count/$total 项未生效"
           echo
           echo '源码分支 `${{ env.REPO_BRANCH }}` 里这些开关没能编进固件，通常是上游改名、删包或依赖不满足：'
           echo
           echo '```'
-          printf '%s\n' "$dropped"
+          printf '%s\n' "$lost"
           echo '```'
         } >> "$GITHUB_STEP_SUMMARY"
 
         if [ "$CONFIG_CHECK" = warn ]; then
-          echo "::warning title=配置未生效::$lost 项配置在 make defconfig 后丢失（详见 Job Summary），CONFIG_CHECK=warn 继续构建"
+          echo "::warning title=配置未生效::$lost_count 项配置在 make defconfig 后丢失（详见 Job Summary），CONFIG_CHECK=warn 继续构建"
         else
-          echo "::error title=配置未生效::$lost 项配置在 make defconfig 后丢失，提前终止以免白等数小时（详见 Job Summary）"
+          echo "::error title=配置未生效::$lost_count 项配置在 make defconfig 后丢失，提前终止以免白等数小时（详见 Job Summary）"
           exit 1
         fi
 
@@ -211,8 +240,11 @@ jobs:
         cat sha256sums
         cp "$OPENWRT_PATH/.config" build.config
         mkdir -p packages
-        # 21.02 仍是 ipk；若源码升到 24.10+ 需改成 *.apk 并同步 feeds 安装方式
-        mv -f "$OPENWRT_PATH"/bin/packages/*/*/*.ipk packages || { echo "::error title=缺少软件包::$PWD 下找不到 bin/packages/*/*/*.ipk"; exit 1; }
+        # 21.02/23.05 打包成 ipk，24.10+/25.x 打包成 apk（取决于 CONFIG_USE_APK）。
+        # 两种后缀都收，源码换分支时这里不用跟着改；真的没产物由下面的非空断言拦住。
+        mv -f "$OPENWRT_PATH"/bin/packages/*/*/*.ipk packages/ 2>/dev/null || true
+        mv -f "$OPENWRT_PATH"/bin/packages/*/*/*.apk packages/ 2>/dev/null || true
+        [ -n "$(ls -A packages)" ] || { echo "::error title=缺少软件包::$PWD/packages 为空，bin/packages 下没有 ipk/apk"; exit 1; }
         tar -zcf Packages.tar.gz packages
         rm -rf packages feeds.buildinfo version.buildinfo
         # 至少有一个大于 1MiB 的镜像，否则 Release 会被发布成没有资产的空气贴
@@ -235,6 +267,8 @@ jobs:
 
     - name: Upload Firmware To Release(发布固件)
       if: steps.compile.outputs.status == 'success' && env.FIRMWARE_RELEASE == 'true'
+      # 这个 Action 持续发版，@v1 主版本标签始终指向最新 release；
+      # 锁死到补丁版会跟不上 runner 的 node 运行时，故有意不 pin。
       uses: ncipollo/release-action@v1
       with:
         name: R${{ env.DATE }} for ${{ env.FIRMWARE_TAG }}

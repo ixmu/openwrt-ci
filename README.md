@@ -23,21 +23,21 @@
 
 - `CACHE_TOOLCHAIN`：是否用 `HiGarfield/cachewrtbuild` 缓存 toolchain。**缓存 key 不包含 `.config`**，只由 `REPO_BRANCH` + 机型决定，改配置不会让缓存失效。
 - `UPLOAD_BIN_DIR` / `FIRMWARE_RELEASE`：产物传 Artifact 还是直接发 Release。
-- `CONFIG_CHECK`：`make defconfig` 之后逐项核对 `CONFIG_FILE` 里请求的 `=y`/`=m` 是否仍然生效。
-  - `strict`（默认）：有丢失就立刻失败，避免白等几个小时后才发现插件没编进去；
-  - `warn`：只在 Job Summary 与注解里报告；`off`：跳过。
+- `CONFIG_CHECK`：`make defconfig` 之后逐项核对 `CONFIG_FILE` 里请求的 `=y`/`=m` 是否仍然生效，分两类结果：
+  - **未生效**：请求过、defconfig 后连 `=y`/`=m` 都没有（上游改名、删包或依赖不满足）。`strict`（默认）下立刻失败，避免白等几个小时后才发现插件没编进去；`warn` 只在 Job Summary 与注解里报告；`off` 跳过。
+  - **改值**：开关还在，只是 `=y` 和 `=m` 互换（被别的选项 `select` 成内置，或依赖被拆成模块）。只写进 Job Summary，不会让构建失败。
   - 上游改名/删包导致 nightly 突然变红时，先按 Summary 的清单清理 config，再考虑临时用 `warn`。
 
 其它固定行为：
 
 - 每个工作流带 `concurrency` 排队，`timeout-minutes: 360`，`permissions: contents: write`（发布 Release 用）。
-- `Organize Files` 会校验 `sha256sums`、软件包目录和镜像是否真的存在，并在 run 页面的 **Job Summary** 列出产物清单（文件名 + 大小）。
+- `Organize Files` 会校验 `sha256sums`、软件包目录和镜像是否真的存在（`ipk`/`apk` 两种后缀都收，切换源码分支后不用改工作流），并在 run 页面的 **Job Summary** 列出产物清单（文件名 + 大小）。
 - `MT7981` 的 push 触发带 `paths` 过滤：只有工作流、`configs/mt7981-5.4.config`、`scripts/immortalwrt.sh` 变动才会重新编译。
-- 新增机型时请在 config 顶部写上 `CONFIG_TARGET_BOARD` / `CONFIG_TARGET_SUBTARGET`（工作流靠它们拼缓存 key 和产物名）。
+- 新增机型时请在 config 顶部写上 `CONFIG_TARGET_BOARD` / `CONFIG_TARGET_SUBTARGET`（工作流靠它们拼缓存 key 和产物名，仓库里两个 config 都已经写好）。缺这两行时会退回从 `CONFIG_TARGET_xxx_yyy=y` 猜机型，猜不出来直接报错。
 
 ## 固件下载 [![](https://img.shields.io/badge/-编译状态及下载链接-FFFFFF.svg)](#固件下载-)
 
-点击下表中 [![](https://img.shields.io/badge/下载-链接-blueviolet.svg?style=flat&logo=hack-the-box)](https://github.com/haiibo/OpenWrt/releases) 即可跳转到该设备固件下载页面
+点击下表中 [![](https://img.shields.io/badge/下载-链接-blueviolet.svg?style=flat&logo=hack-the-box)](https://github.com/ixmu/openwrt-ci/releases) 即可跳转到该设备固件下载页面
 
 | 平台+设备名称 | 固件编译状态 | 配置文件 | 固件下载 |
 | :-------------: | :-------------: | :-------------: | :-------------: |
