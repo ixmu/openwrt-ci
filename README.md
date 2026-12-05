@@ -9,6 +9,7 @@
 
 - 固件默认管理地址：`192.168.1.1` 默认用户：`root` 默认密码：`password`
 - MT7981 固件默认主机名：`AP-<MAC 后 4 位>`（取**物理 LAN 口** MAC，即机身铭牌上那个。MAC 每台设备独有，没法编译进镜像，所以首次开机由 `scripts/immortalwrt.sh` 注入的 `/etc/uci-defaults/99_ap_hostname` 现场生成；uci-defaults 返回 0 会被自动删除，因此只生效一次，之后自行改名不会被覆盖）
+- MT7981 固件默认**不启用** IPv6 ULA 前缀：构建期把 `config_generate` 里的 `ula_prefix='auto'` 删掉（`12_network-generate-ula` 只在值恰好等于 `auto` 时才随机生成 `fdXX::/48`），首次开机再由 `/etc/uci-defaults/99_clear_ula_prefix` 清掉 sysupgrade 保留下来的旧前缀。`network.globals` 段保留，`firstboot` 之后也不会重新长出来
 - 源码：[LiBwrt](https://github.com/LiBwrt/openwrt-6.x)
 - 源码：[immortalwrt](https://github.com/immortalwrt/immortalwrt)
 - 云编译来源：https://github.com/haiibo/OpenWrt

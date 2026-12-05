@@ -78,3 +78,47 @@ echo "$name" >/proc/sys/kernel/hostname 2>/dev/null || true
 exit 0
 HUD
 chmod 755 "$hostdir/99_ap_hostname"
+
+# 清空 IPv6 ULA 前缀。默认链路是：config_generate 往 /etc/config/network 写
+# ula_prefix='auto'，/etc/uci-defaults/12_network-generate-ula 看到值恰好是 'auto' 才
+# 从 /dev/urandom 摇一个 fdXX:YYYY:ZZZZ::/48 出来，netifd 的 config_init_globals() 再把它
+# 交给 interface_ip_set_ula_prefix() 装成 device-prefix —— 于是 LAN 上多出 fdXX 地址、
+# RA 里也带一条用不上的 ULA 信息。
+#
+# 构建期直接把 'auto' 那行删掉就够了：12_ 只在值等于 'auto' 时才生成，源头没有值就不会
+# 有前缀；globals 段本身还留着（delete network.globals / set network.globals='globals'
+# 两行不动），LuCI 照常能进 IPv6 设置页。netifd 对缺失或非法的值本来就不装 ULA（那个函数
+# 里 inet_pton 失败会把已有 ula_prefix 清掉再返回），所以这么改是安全方向。
+generate=package/base-files/files/bin/config_generate
+if [ ! -f "$generate" ]; then
+	# base-files 结构被挪走属于「值得知道但不至于停建」，用 warning 留在 Job Summary 里
+	echo "::warning title=ULA 清理未执行::找不到 $generate，本次构建没有动 IPv6 ULA 前缀" >&2
+elif grep -q "ula_prefix" "$generate"; then
+	# 文件里提到 ula_prefix 却找不到预期的那一行，说明上游改写法了；宁可报错也不要
+	# 让「清前缀」静默失效（和 CONFIG_CHECK 用 strict 是同一个道理）。
+	grep -qF "set network.globals.ula_prefix='auto'" "$generate" || {
+		echo "::error title=ULA 清理失效::$generate 里没找到预期的 ula_prefix='auto' 行，上游写法可能变了，请同步更新 scripts/immortalwrt.sh" >&2
+		exit 1
+	}
+	sed -i "/set network.globals.ula_prefix='auto'/d" "$generate"
+fi
+
+# 光改构建期还不够：sysupgrade 会保留旧的 /etc/config/network，里面可能还留着上一次
+# 生成的 fdXX::/48。再注入一条 uci-defaults，首次开机无条件删一次。
+cat > "$hostdir/99_clear_ula_prefix" <<'CUD'
+#!/bin/sh
+# 由 scripts/immortalwrt.sh 注入：删掉 IPv6 ULA 前缀（主要照顾 sysupgrade 保留下来的旧配置）。
+
+# 想恢复 ULA：在界面里填一个具体前缀（fd00::/48 之类）即可；填 'auto' 不行 —— 生成器
+# 只在首次开机跑过一次，本脚本跑完就被删了，'auto' 会当成非法值被 netifd 忽略。
+#
+# 不看值直接删：option ula_prefix='' 这种空值也要清掉，而选项本来不存在时 uci delete
+# 会报错，这里忽略掉即可（下面靠读回判断结果，不靠它的返回码）。
+uci -q delete network.globals.ula_prefix 2>/dev/null || true
+uci commit network
+# 确认真没了；返回非 0 时 boot 不会删掉本脚本，下次开机还会再试
+[ -z "$(uci -q get network.globals.ula_prefix || true)" ] || exit 1
+
+exit 0
+CUD
+chmod 755 "$hostdir/99_clear_ula_prefix"

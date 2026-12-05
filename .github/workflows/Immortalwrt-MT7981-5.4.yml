@@ -392,6 +392,7 @@ jobs:
           - 🌐 默认地址: 192.168.1.1
           - 🔑 默认密码: password
           - 🏷️ 默认主机名: `AP-<MAC 后 4 位>`（取物理 LAN 口 MAC，首次开机时生成，仅生效一次，之后改名不会被覆盖）
+          - 🚫 IPv6 ULA: 默认已禁用，不生成 `fdXX::/48`（sysupgrade 遗留的旧前缀也会被清掉）
           ### 🧊 固件版本
           - 固件内核版本：${{ env.VERSION_KERNEL }}
           - 已校验固件组件：${{ env.RELEASE_PACKAGES_INFO }}
