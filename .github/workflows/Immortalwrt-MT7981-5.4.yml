@@ -6,7 +6,7 @@ on:
     - cron: 0 19 * * *
 
 env:
-  REPO_URL: https://github.com/hanwckf/immortalwrt-mt798x.git
+  REPO_URL: https://github.com/ixmu/immortalwrt-mt798x.git
   REPO_BRANCH: openwrt-21.02
   CONFIG_FILE: configs/mt7981-5.4.config
   DIY_SCRIPT: scripts/immortalwrt.sh
