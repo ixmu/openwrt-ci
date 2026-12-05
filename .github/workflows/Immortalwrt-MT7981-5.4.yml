@@ -46,9 +46,15 @@ env:
   # .config 里 =y 只能证明「被选中」，证明不了「装进了镜像」（被别的包 select 走、
   # 只进了另一个 profile 的 rootfs、依赖拆成 =m 等都会让它悄悄消失）。
   # 空格分隔，只列关键组件；松紧程度跟随 CONFIG_CHECK。
-  # = 后面是版本下限：过程风暴修复落在 7.6.7.3-r2（前台模式 + 只轮询已存在的接口），
-  # 工具链缓存或旧 ipk 混进来就会静默回退成“能发版但设备照旧发烧”，这里直接变红。
-  RELEASE_CHECK_PACKAGES: mtk-wappd=7.6.7.3-r2 mtk-bndstrg=7.6.7.3-r2
+  # = 后面是版本下限：进程风暴修复（前台模式 + 只轮询已存在的接口 + DAT 守卫）落在
+  # 7.6.7.3-2；-3 另含“自动信道会让 band steering 失效”的守卫与 mtwifi-cfg 的 chip 级
+  # 选项说明。工具链缓存或旧 ipk 混进来就会静默回退成“能发版但设备照旧发烧”，
+  # 这里直接变红。mtwifi-cfg 也在名单里：漫游守护进程是靠它的
+  # mtwifi_restart_roaming_daemons() 在 wifi reload 后重新登记的。
+  # 版本必须照抄 manifest 里的写法 <PKG_VERSION>-<PKG_RELEASE>，不要加 r 前缀：
+  # sort -V 会把 7.6.7.3-r2 判成比 7.6.7.3-2 更新，真装对了也报“版本不达标”，
+  # strict 下白跑一趟编译。（`base-files - 1-r0-<rev>` 里那个 r 来自 revision 字符串本身。）
+  RELEASE_CHECK_PACKAGES: mtk-wappd=7.6.7.3-2 mtk-bndstrg=7.6.7.3-3 mtwifi-cfg=1-3
   TZ: Asia/Shanghai
 
 jobs:
@@ -318,7 +324,8 @@ jobs:
         missing=$(comm -23 "$want" <(printf '%s\n' "$found" | awk -F ' - ' 'NF {print $1}' | LC_ALL=C sort -u))
         miss_count=$(printf '%s\n' "$missing" | grep -c . || true)
 
-        # 版本下限比较走 sort -V（7.6.7.3-r1 < 7.6.7.3-r2 < 7.10.0.0-r1）；
+        # 版本下限比较走 sort -V（7.6.7.3-1 < 7.6.7.3-2 < 7.10.0.0-1）；名单里写的
+        # 下限也必须是无 r 前缀的真实 ipk 版本，否则 sort -V 会把 rN 排到 -N 之后而误报。
         # 同一个包出现在多份 manifest 里时，只要有一份达标就算通过。
         badver=$(
           while IFS=$'\t' read -r name ver; do
