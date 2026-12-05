@@ -65,7 +65,27 @@ env:
   # strict 下白跑一趟编译。（`base-files - 1-r0-<rev>` 里那个 r 来自 revision 字符串本身。）
   # LuCI 包例外：luci.mk 里是 `VERSION := $(PKG_VERSION)`，抬 PKG_RELEASE 不会出现在清单上，
   # 想让 LuCI 侧的改动在 manifest 里可见只能抬 PKG_VERSION（所以写 luci-app-mtwifi-cfg=2）。
-  RELEASE_CHECK_PACKAGES: mtk-wappd=7.6.7.3-2 mtk-bndstrg=7.6.7.3-3 mtwifi-cfg=1-7 luci-app-mtwifi-cfg=2 wifi-dats=2
+  # 不带 =版本 的条目只要求「出现在镜像清单里」，用来守住整块功能有没有被悄悄裁掉：
+  #   openconnect / vpnc-scripts / luci-proto-openconnect
+  #                           VPN 客户端（TLS 后端取 GnuTLS）；vpnc-scripts 是它拿路由的脚本
+  #   kmod-wireguard / wireguard-tools / luci-proto-wireguard / luci-app-wireguard
+  #                           WireGuard 全家。kmod-wireguard 在这个 fork 的
+  #                           package/kernel/linux/modules/netsupport.mk 里定义，没有内核版本门槛，
+  #                           .ko 直接取自内核树（上次发布的镜像里 kmod-wireguard 5.4.284-1 就在），
+  #                           点名它是防着以后换内核 / 裁配置时静默掉出去
+  #   default-settings-chn / zoneinfo-asia
+  #   luci-i18n-base-zh-cn / luci-i18n-wireguard-zh-cn
+  #                           中文支持：默认设置 + 时区数据 + LuCI 翻译包。翻译包只要
+  #                           CONFIG_LUCI_LANG_zh_Hans 掉回去就整批消失、界面变回英文，
+  #                           编译一点错都不报，所以必须在清单里点名（base 覆盖 luci-mod-*
+  #                           核心页面，其余应用的 -zh-cn 由 configs 里的 defconfig 校验兜底）。
+  RELEASE_CHECK_PACKAGES: >-
+    mtk-wappd=7.6.7.3-2 mtk-bndstrg=7.6.7.3-3 mtwifi-cfg=1-7
+    luci-app-mtwifi-cfg=2 wifi-dats=2
+    openconnect vpnc-scripts kmod-wireguard wireguard-tools
+    luci-proto-openconnect luci-proto-wireguard luci-app-wireguard
+    default-settings-chn zoneinfo-asia
+    luci-i18n-base-zh-cn luci-i18n-wireguard-zh-cn
   TZ: Asia/Shanghai
 
 jobs:
