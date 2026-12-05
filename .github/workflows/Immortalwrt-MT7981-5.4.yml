@@ -46,7 +46,9 @@ env:
   # .config 里 =y 只能证明「被选中」，证明不了「装进了镜像」（被别的包 select 走、
   # 只进了另一个 profile 的 rootfs、依赖拆成 =m 等都会让它悄悄消失）。
   # 空格分隔，只列关键组件；松紧程度跟随 CONFIG_CHECK。
-  RELEASE_CHECK_PACKAGES: mtk-wappd mtk-bndstrg
+  # = 后面是版本下限：过程风暴修复落在 7.6.7.3-r2（前台模式 + 只轮询已存在的接口），
+  # 工具链缓存或旧 ipk 混进来就会静默回退成“能发版但设备照旧发烧”，这里直接变红。
+  RELEASE_CHECK_PACKAGES: mtk-wappd=7.6.7.3-r2 mtk-bndstrg=7.6.7.3-r2
   TZ: Asia/Shanghai
 
 jobs:
@@ -297,8 +299,15 @@ jobs:
         fi
 
         set -f
+        # 名单条目有两种写法：`pkg` 只要求出现在清单里；`pkg=版本` 额外要求清单里的版本不低于它。
+        # 版本下限用来守住“修了 bug 的那个 PKG_RELEASE 真的进了镜像”：工具链缓存复用、
+        # feeds 没更新、产物被旧 ipk 覆盖都会让它静静回退，而发出来的 Release 看起来一模一样。
+        list=$(mktemp)
         want=$(mktemp)
-        printf '%s\n' $RELEASE_CHECK_PACKAGES | sed '/^[[:space:]]*$/d' | LC_ALL=C sort -u > "$want"
+        req=$(mktemp)
+        printf '%s\n' $RELEASE_CHECK_PACKAGES | sed '/^[[:space:]]*$/d' > "$list"
+        sed 's/=.*$//' "$list" | LC_ALL=C sort -u > "$want"
+        awk -F '=' 'NF > 1 { v = $2; for (i = 3; i <= NF; i++) v = v "=" $i; print $1 "\t" v }' "$list" | LC_ALL=C sort -u > "$req"
         total=$(grep -c . "$want" || true)
         if [ "$total" -eq 0 ]; then
           skip "RELEASE_CHECK_PACKAGES 里没有有效包名，跳过固件包校验" "名单为空"
@@ -308,9 +317,28 @@ jobs:
         hit=$(printf '%s\n' "$found" | awk 'NF {c++} END {print c+0}')
         missing=$(comm -23 "$want" <(printf '%s\n' "$found" | awk -F ' - ' 'NF {print $1}' | LC_ALL=C sort -u))
         miss_count=$(printf '%s\n' "$missing" | grep -c . || true)
-        echo "固件包校验：名单 $total 项，镜像清单命中 $hit 项，缺失 $miss_count 项"
+
+        # 版本下限比较走 sort -V（7.6.7.3-r1 < 7.6.7.3-r2 < 7.10.0.0-r1）；
+        # 同一个包出现在多份 manifest 里时，只要有一份达标就算通过。
+        badver=$(
+          while IFS=$'\t' read -r name ver; do
+            [ -n "$name" ] && [ -n "$ver" ] || continue
+            have=$(printf '%s\n' "$found" | awk -v n="$name" -F ' - ' '$1 == n {print $2}' | LC_ALL=C sort -u)
+            # 包整个不在清单里，已经在 missing 里报过，这里不重复点名
+            [ -n "$have" ] || continue
+            newest=$(printf '%s\n' "$have" | sort -V | tail -n1)
+            if [ "$(printf '%s\n%s\n' "$ver" "$newest" | sort -V | head -n1)" != "$ver" ]; then
+              printf '%s: 要求 >= %s，清单里是 %s\n' "$name" "$ver" "$(printf '%s' "$have" | tr '\n' ' ')"
+            fi
+          done < "$req"
+        )
+        badver_count=$(printf '%s\n' "$badver" | grep -c . || true)
+        fail_count=$((miss_count + badver_count))
+
+        echo "固件包校验：名单 $total 项，镜像清单命中 $hit 项，缺失 $miss_count 项，版本不达标 $badver_count 项"
         if [ "$hit" -ne 0 ]; then printf '%s\n' "$found" | sed 's/^/  ✓ /'; fi
         if [ "$miss_count" -ne 0 ]; then printf '%s\n' "$missing" | sed 's/^/  ✗ /'; fi
+        if [ "$badver_count" -ne 0 ]; then printf '%s\n' "$badver" | sed 's/^/  ~ /'; fi
 
         info=$(printf '%s\n' "$found" | awk '{printf "%s%s", (NR > 1 ? ", " : ""), $0} END {print ""}')
         echo "RELEASE_PACKAGES_INFO=${info:-无}" >> "$GITHUB_ENV"
@@ -322,17 +350,18 @@ jobs:
           echo '```'
           printf '%s\n' "$found"
           if [ "$miss_count" -ne 0 ]; then printf '\n缺失：\n%s\n' "$missing"; fi
+          if [ "$badver_count" -ne 0 ]; then printf '\n版本不达标：\n%s\n' "$badver"; fi
           echo '```'
         } >> "$GITHUB_STEP_SUMMARY"
 
-        if [ "$miss_count" -eq 0 ]; then
-          echo "✅ 关键组件全部在固件内"
+        if [ "$fail_count" -eq 0 ]; then
+          echo "✅ 关键组件全部在固件内且版本达标"
           exit 0
         fi
         if [ "$CONFIG_CHECK" = warn ]; then
-          echo "::warning title=固件缺少关键组件::$miss_count/$total 项没有出现在镜像清单里（详见 Job Summary），CONFIG_CHECK=warn 继续发布"
+          echo "::warning title=固件软件包校验未通过::$miss_count 项缺失、$badver_count 项版本不达标（详见 Job Summary），CONFIG_CHECK=warn 继续发布"
         else
-          echo "::error title=固件缺少关键组件::$miss_count/$total 项没进镜像（详见 Job Summary），终止发布，免得 Release 静默少了功能"
+          echo "::error title=固件软件包校验未通过::$miss_count 项缺失、$badver_count 项版本不达标（详见 Job Summary），终止发布，免得 Release 静默少了功能或带着旧版守护进程发布"
           exit 1
         fi
 
@@ -362,6 +391,7 @@ jobs:
           - 💝 源码分支: ${{ env.REPO_BRANCH }}
           - 🌐 默认地址: 192.168.1.1
           - 🔑 默认密码: password
+          - 🏷️ 默认主机名: `AP-<MAC 后 4 位>`（取 LAN 口 MAC，首次开机生成，仅第一次生效）
           ### 🧊 固件版本
           - 固件内核版本：${{ env.VERSION_KERNEL }}
           - 已校验固件组件：${{ env.RELEASE_PACKAGES_INFO }}

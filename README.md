@@ -30,7 +30,9 @@
   - **未生效**：请求过、defconfig 后连 `=y`/`=m` 都没有（上游改名、删包或依赖不满足）。`strict`（默认）下立刻失败，避免白等几个小时后才发现插件没编进去；`warn` 只在 Job Summary 与注解里报告；`off` 跳过。
   - **改值**：开关还在，只是 `=y` 和 `=m` 互换（被别的选项 `select` 成内置，或依赖被拆成模块）。只写进 Job Summary，不会让构建失败。
   - 上游改名/删包导致 nightly 突然变红时，先按 Summary 的清单清理 config，再考虑临时用 `warn`。
-- `RELEASE_CHECK_PACKAGES`：编译完再拿镜像自带的 `.manifest`（`bin/targets/<target>/<subtarget>/*.manifest`）复核关键组件是否真的**装进了固件**。`.config` 里的 `=y` 只能证明「被选中」，证明不了「装进了镜像」——被别的包 select 走、只进了另一个 profile 的 rootfs、依赖被拆成 `=m`，都会让功能在 Release 里悄悄消失。空格分隔、只列关键组件（全量核对会被 busybox 小程序和 `=m` 依赖刷满噪声），留空即跳过，松紧程度跟随 `CONFIG_CHECK`。MT7981 用它守 `mtk-wappd mtk-bndstrg`。
+- `RELEASE_CHECK_PACKAGES`：编译完再拿镜像自带的 `.manifest`（`bin/targets/<target>/<subtarget>/*.manifest`）复核关键组件是否真的**装进了固件**。`.config` 里的 `=y` 只能证明「被选中」，证明不了「装进了镜像」——被别的包 select 走、只进了另一个 profile 的 rootfs、依赖被拆成 `=m`，都会让功能在 Release 里悄悄消失。空格分隔、只列关键组件（全量核对会被 busybox 小程序和 `=m` 依赖刷满噪声），留空即跳过，松紧程度跟随 `CONFIG_CHECK`。
+  - 条目可以写成 `pkg`（只要求出现在清单里），也可以写成 `pkg=版本`（额外要求清单里的版本**不低于**它，按 `sort -V` 比较，同一包在多份 `.manifest` 里时有一份达标即通过）。版本下限用来守住「修了 bug 的那个 `PKG_RELEASE` 真的进了镜像」——工具链缓存复用、feeds 没更新或旧 ipk 覆盖都会让固件静默退回旧版守护进程，Release 页面看起来却一模一样。
+  - MT7981 用它守 `mtk-wappd=7.6.7.3-r2 mtk-bndstrg=7.6.7.3-r2`：进程风暴修复（`-n` 前台模式 + 只轮询已存在的接口 + DAT 守卫）就落在 r2。
 
 其它固定行为：
 
