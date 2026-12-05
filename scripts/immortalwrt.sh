@@ -14,22 +14,26 @@ conf=package/base-files/files/etc/sysupgrade.conf
 mkdir -p "$(dirname "$conf")"
 grep -qxF '/etc/owut.d/' "$conf" 2>/dev/null || echo '/etc/owut.d/' >>"$conf"
 
-# 默认主机名 = AP-<MAC 后 4 位>（取物理 LAN 口 MAC，也就是机身铭牌上那个）。
+# 默认主机名 = Air-<MAC 后 4 位>（取物理 LAN 口 MAC，也就是机身铭牌上那个）。
 # MAC 是每台设备独有的，只能等设备第一次开机时算，不能编译进镜像，所以这里塞一个
 # /etc/uci-defaults 脚本：/etc/init.d/boot 在 config_generate 之后会按文件名顺序
 # source 这些文件，返回 0 就把它删掉 —— 于是只在首次开机生效一次。
+# 前缀早期是 AP-，现在改成 Air-（对齐华为 AirEngine 系列的命名风格）；为了让已经刷了
+# AP-<后缀> 的设备保配置升级后也能改过来，脚本额外认「AP-＋本机后缀」这一种旧默认值。
 hostdir=package/base-files/files/etc/uci-defaults
 mkdir -p "$hostdir"
-cat > "$hostdir/99_ap_hostname" <<'HUD'
+cat > "$hostdir/99_device_hostname" <<'HUD'
 #!/bin/sh
-# 由 scripts/immortalwrt.sh 注入：首次开机把主机名设成 AP-<LAN MAC 后 4 位>。
+# 由 scripts/immortalwrt.sh 注入：首次开机把主机名设成 Air-<LAN MAC 后 4 位>。
 # 这个文件会被 /etc/init.d/boot 以 source 方式执行，不要依赖 bash 语法。
 
 # 只改出厂默认值：用户自己改过的名字、或者已经改过一次，都不再动。
+# AP-* 在这里先放行：上一批镜像写的默认值正是 AP-<后缀>，得等算出本机后缀再判断
+# 是不是自家产物（见下面的第二道 case），别处来的 AP-XXYY 还是不动它为好。
 # || true：uci -q 在选项不存在时返回非 0，别让取值失败把整个脚本带崩（脚本是被 source 的）
 cur="$(uci -q get system.@system[0].hostname || true)"
 case "$cur" in
-	'' | ImmortalWrt | OpenWrt | openwrt) ;;
+	'' | ImmortalWrt | OpenWrt | openwrt | AP-*) ;;
 	*) exit 0 ;;
 esac
 
@@ -70,7 +74,15 @@ done
 suffix="$(printf '%s' "$mac" | tr -d ':' | tr 'a-f' 'A-F' | tail -c 4)"
 [ "${#suffix}" -eq 4 ] || exit 1
 
-name="AP-$suffix"
+name="Air-$suffix"
+# 第二道判断：先前放行的 AP-* 只有后缀跟本机 MAC 对得上，才认作上一批镜像写的默认值，
+# 顺手升级成 Air-<后缀>；后缀不同说明是用户自己起的名字，照旧不动（返回 0 后本脚本自删）。
+case "$cur" in
+	'' | ImmortalWrt | OpenWrt | openwrt | "AP-$suffix") ;;
+	*) exit 0 ;;
+esac
+# 文件名从 99_ap_hostname 改成 99_device_hostname，保配置升级后万一还留着旧文件，删掉避免歧义
+rm -f /etc/uci-defaults/99_ap_hostname 2>/dev/null
 uci set "system.@system[0].hostname=$name"
 uci commit system
 # 写没写进去要确认一下，否则这条脚本会被当成功删掉，改动反而丢了
@@ -81,7 +93,7 @@ echo "$name" >/proc/sys/kernel/hostname 2>/dev/null || true
 
 exit 0
 HUD
-chmod 755 "$hostdir/99_ap_hostname"
+chmod 755 "$hostdir/99_device_hostname"
 
 # 清空 IPv6 ULA 前缀。默认链路是：config_generate 往 /etc/config/network 写
 # ula_prefix='auto'，/etc/uci-defaults/12_network-generate-ula 看到值恰好是 'auto' 才

@@ -182,7 +182,7 @@
 	box-shadow: none !important;
 }
 
-/* 设备名（首次开机被设成 AP-<MAC 后四位>）当卡片标题，下面补一行华为式的副标题 */
+/* 设备名（首次开机被设成 Air-<MAC 后四位>）当卡片标题，下面补一行华为式的副标题 */
 .login-page .login-container .login-form .brand,
 .login-page[data-login-style] .login-container .login-form .brand {
 	display: flex !important;
