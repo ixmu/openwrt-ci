@@ -2,12 +2,16 @@ name: Immortalwrt-MT7981-5.4
 
 on:
   workflow_dispatch:
+  push:
+    branches:
+      - main
   schedule:
     - cron: 0 19 * * *
 
 env:
   REPO_URL: https://github.com/ixmu/immortalwrt-mt798x.git
-  REPO_BRANCH: openwrt-21.02
+  # TODO: mtk-wappd PR 合入后改回 openwrt-21.02
+  REPO_BRANCH: codex/mtk-wappd-roaming
   CONFIG_FILE: configs/mt7981-5.4.config
   DIY_SCRIPT: scripts/immortalwrt.sh
   CLASH_KERNEL: amd64
