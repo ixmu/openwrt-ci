@@ -37,6 +37,8 @@
 - `Organize Files` 会校验 `sha256sums`、软件包目录和镜像是否真的存在（`ipk`/`apk` 两种后缀都收，切换源码分支后不用改工作流）。run 页面的 **Job Summary** 依次列出：产物清单（文件名 + 大小）、配置改值/未生效明细、固件包校验结果。
 - `MT7981` 的 push 触发带 `paths` 过滤：只有工作流、`configs/mt7981-5.4.config`、`scripts/immortalwrt.sh` 变动才会重新编译，改文档不会白烧一次构建。
 - 机型靠 config 里的 `CONFIG_TARGET_BOARD` / `CONFIG_TARGET_SUBTARGET` 两行识别（工作流用它们拼缓存 key 和产物目录名）。**完整 dump 常常自带这两行**，再在文件头补一份注释版就会出现重复；工作流只取第一条，多余的重复行不会被写进 `GITHUB_ENV`。缺这两行时退回从 `CONFIG_TARGET_xxx_yyy=y` 猜机型，猜不出来直接报错。
+- `ncipollo/release-action` 的 `replacesArtifacts` 默认就是 `true`：同一个 tag 反复发版时，同名资产会被替换，不会堆出重复文件。但 `removeArtifacts` 默认 `false`，**本次没再产出的资产会永远留在同一个 Release 里**——目前两个 Release 都很干净，等哪天删机型或改 profile 命名时，记得在那一步加 `removeArtifacts: true`（代价：上传失败时 Release 会短暂没有资产），必要时再配合 `artifactErrorsFailBuild: true` 让上传失败直接判红。
+
 - Release 正文里的内核版本取自 `.manifest` 的 `kernel` 行，只保留数字段（`ipk` 是 `5.4.284-1-<hash>`、`apk` 是 `6.12.118~<hash>-r1`，都截成 `5.4.284` / `6.12.118`）。
 
 ## 固件下载 [![](https://img.shields.io/badge/-编译状态及下载链接-FFFFFF.svg)](#固件下载-)
