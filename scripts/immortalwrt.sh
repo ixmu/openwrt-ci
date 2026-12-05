@@ -10,7 +10,7 @@ conf=package/base-files/files/etc/sysupgrade.conf
 mkdir -p "$(dirname "$conf")"
 grep -qxF '/etc/owut.d/' "$conf" 2>/dev/null || echo '/etc/owut.d/' >>"$conf"
 
-# 默认主机名 = AP-<MAC 后 4 位>（取 LAN 口 MAC，也就是机器铭牌上那个）。
+# 默认主机名 = AP-<MAC 后 4 位>（取物理 LAN 口 MAC，也就是机身铭牌上那个）。
 # MAC 是每台设备独有的，只能等设备第一次开机时算，不能编译进镜像，所以这里塞一个
 # /etc/uci-defaults 脚本：/etc/init.d/boot 在 config_generate 之后会按文件名顺序
 # source 这些文件，返回 0 就把它删掉 —— 于是只在首次开机生效一次。
@@ -29,22 +29,35 @@ case "$cur" in
 	*) exit 0 ;;
 esac
 
-# mt7981 上 lan 是 eth0 或 eth0.1（honor fur-602 用 VLAN），板子换了也不用改这里。
+# 取 LAN 口 MAC，也就是机身铭牌上那个。mt7981 上 lan 是 eth0 或 eth0.1
+# （honor fur-602 用 VLAN），换板子也不用改这里，照 network.lan.ifname 自己适应。
 lan_ifs="$(uci -q get network.lan.ifname || true)"
 [ -n "$lan_ifs" ] || lan_ifs='eth0 eth1'
 
+# 读一个网口的 MAC，读不到或全零/全 f 视为无效；校验通过才写进全局 mac，
+# 否则调用方 [ -n "$mac" ] 的判断会被失败时的残留值骗过去。
+read_mac() {
+	cand="$(cat "/sys/class/net/$1/address" 2>/dev/null || true)"
+	case "$cand" in
+		'' | 00:00:00:00:00:00 | ff:ff:ff:ff:ff:ff) return 1 ;;
+	esac
+	mac="$cand"
+}
+
 mac=''
+cand=''
+# 第一轮只认物理网口：桥（br-lan）在还没加端口时会先随机编一个 MAC，VLAN（eth0.1）
+# 的 MAC 也允许被单独改掉，只有物理口的 MAC 才是出厂烧录的那个；而且首次开机跑到这儿
+# 时 netifd 还没起（reload_config 在后面），桥和 VLAN 多半根本还没建出来。
 for iface in $lan_ifs eth0 eth1; do
-	# VLAN/桥在开机这会儿可能还没建出来，顺带试一次去掉 .N 的物理母设备
-	for dev in "$iface" "${iface%%.*}"; do
-		[ -f "/sys/class/net/$dev/address" ] || continue
-		cand="$(cat "/sys/class/net/$dev/address" 2>/dev/null || true)"
-		case "$cand" in
-			'' | 00\:00\:00\:00\:00\:00 | ff\:ff\:ff\:ff\:ff\:ff) continue ;;
-		esac
-		mac="$cand"
-		break 2
-	done
+	phys=${iface%%.*} # eth0.1 -> eth0
+	case "$phys" in '' | br-* | lag* | ifb*) continue ;; esac
+	[ -e "/sys/class/net/$phys/bridge" ] && continue
+	read_mac "$phys" && break
+done
+# 第二轮兜底：万一 lan 只挂了虚拟口（没有有线物理口的板子），再用原始接口名试一次
+[ -n "$mac" ] || for iface in $lan_ifs; do
+	read_mac "$iface" && break
 done
 
 # 一个能用的 MAC 都没读到（驱动还没起？）：返回非 0，脚本留着下次开机再试
