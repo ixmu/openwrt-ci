@@ -75,7 +75,9 @@ env:
   #                           点名它是防着以后换内核 / 裁配置时静默掉出去
   #   default-settings-chn / zoneinfo-asia
   #   luci-i18n-base-zh-cn / luci-i18n-wireguard-zh-cn
-  #                           中文支持：默认设置 + 时区数据 + LuCI 翻译包。翻译包只要
+  #                           中文支持：默认设置 + 时区数据 + LuCI 翻译包。zoneinfo 是
+  #                           mediatek 目标 DEFAULT_PACKAGES 顺手带的，configs 里也显式写了，
+  #                           两头都点名免得哪天下游把它裁了、界面时间悄悄变 UTC。翻译包只要
   #                           CONFIG_LUCI_LANG_zh_Hans 掉回去就整批消失、界面变回英文，
   #                           编译一点错都不报，所以必须在清单里点名（base 覆盖 luci-mod-*
   #                           核心页面，其余应用的 -zh-cn 由 configs 里的 defconfig 校验兜底）。
