@@ -2,6 +2,12 @@ name: LiBwrt-IPQ60XX-6.12
 
 on:
   workflow_dispatch:
+    inputs:
+      repo_branch:
+        description: '临时覆盖要编译的固件源码分支（留空则用下面 env.REPO_BRANCH 的值）'
+        required: false
+        type: string
+        default: ''
   schedule:
     - cron: 0 19 * * *
 
@@ -26,6 +32,10 @@ env:
   # 配置校验：make defconfig 后逐项核对 CONFIG_FILE 里请求的 =y/=m 是否真的编进了固件
   # strict=立即失败（默认）  warn=只在 Job Summary 里报告  off=跳过
   CONFIG_CHECK: strict
+  # 固件包校验：名单为空即跳过。要验哪些关键组件就往里加（空格分隔），
+  # 例如 2026-12-05 那次产物清单里确实存在的 luci-theme-argon、luci-app-smartdns、kmod-wireguard。
+  # MT7981 那条工作流已经拿它守 mtk-wappd/mtk-bndstrg，照抄即可。
+  RELEASE_CHECK_PACKAGES: ''
   TZ: Asia/Shanghai
 
 jobs:
@@ -93,8 +103,10 @@ jobs:
 
         # 同时兼容完整 dump（CONFIG_TARGET_BOARD="qualcommax"）与精简写法
         # （CONFIG_TARGET_qualcommax=y + CONFIG_TARGET_qualcommax_ipq60xx=y）
-        DEVICE_TARGET=$(grep -oP '^CONFIG_TARGET_BOARD="\K[^"]+' "$CONFIG_FILE" || true)
-        DEVICE_SUBTARGET=$(grep -oP '^CONFIG_TARGET_SUBTARGET="\K[^"]+' "$CONFIG_FILE" || true)
+        # head -n1：完整 dump 出来的 config 里这两行可能自带重复（在文件头补注释时最容易撞上），
+        # 多行值写进 GITHUB_ENV 会被丢掉，工具链缓存 key 和产物名就会跟着变形
+        DEVICE_TARGET=$(grep -oP '^CONFIG_TARGET_BOARD="\K[^"]+' "$CONFIG_FILE" | head -n1 || true)
+        DEVICE_SUBTARGET=$(grep -oP '^CONFIG_TARGET_SUBTARGET="\K[^"]+' "$CONFIG_FILE" | head -n1 || true)
         if [ -z "$DEVICE_TARGET" ] || [ -z "$DEVICE_SUBTARGET" ]; then
           pair=$(grep -oP '^CONFIG_TARGET_\K[a-z0-9]+_[a-z0-9]+(?==y$)' "$CONFIG_FILE" | head -n1 || true)
           DEVICE_TARGET="${DEVICE_TARGET:-${pair%%_*}}"
@@ -235,8 +247,8 @@ jobs:
         cd "$OPENWRT_PATH"/bin/targets/*/*
         [ -f sha256sums ] || { echo "::error title=没有编译产物::$PWD 下缺少 sha256sums，编译很可能没出镜像"; exit 1; }
         cat sha256sums
-        # 内核版本取自 manifest；多个 manifest 时只取第一个，避免整段塞进 GITHUB_ENV
-        VERSION_KERNEL=$(find . -type f -name '*.manifest' -exec grep -hoP '^kernel - \K.*?(?=~|-\d+-)' {} \; | head -n1)
+        # 内核版本取自 manifest，只取数字部分（apk 的版本号带 ~hash-r1 后缀）；多个 manifest 时取第一个
+        VERSION_KERNEL=$(find . -maxdepth 1 -type f -name '*.manifest' -exec grep -hoP '^kernel - \K[0-9][0-9.]*' {} \; | head -n1)
         echo "VERSION_KERNEL=${VERSION_KERNEL:-unknown}" >> "$GITHUB_ENV"
         cp "$OPENWRT_PATH/.config" build.config
         mkdir -p packages
@@ -257,6 +269,67 @@ jobs:
           find . -maxdepth 1 -type f -size +1M -printf '%s\t%f\n' | sort -nr | awk -F'\t' '{printf "| `%s` | %.1f MiB |\n", $2, $1/1048576}'
         } >> "$GITHUB_STEP_SUMMARY"
         echo "FIRMWARE_PATH=$PWD" >> "$GITHUB_ENV"
+
+    - name: Check Firmware Packages(校验固件内软件包)
+      if: steps.compile.outputs.status == 'success'
+      run: |
+        cd "$FIRMWARE_PATH"
+        skip() {
+          echo "$1"
+          echo "RELEASE_PACKAGES_INFO=未校验（$2）" >> "$GITHUB_ENV"
+          exit 0
+        }
+        if [ "$CONFIG_CHECK" = off ]; then
+          skip "CONFIG_CHECK=off，跳过固件包校验" "CONFIG_CHECK=off"
+        fi
+
+        # 镜像清单：bin/targets/<target>/<subtarget> 下每个机型一份 .manifest，
+        # 行格式固定是 "<包名> - <版本>"，任意一份命中就算通过（多 profile 不必每份都装）
+        mapfile -t manifests < <(find . -maxdepth 1 -type f -name '*.manifest' | LC_ALL=C sort)
+        if [ "${#manifests[@]}" -eq 0 ]; then
+          echo "::error title=缺少软件包清单::$PWD 下没有 .manifest，无法校验固件内容"
+          exit 1
+        fi
+
+        set -f
+        want=$(mktemp)
+        printf '%s\n' $RELEASE_CHECK_PACKAGES | sed '/^[[:space:]]*$/d' | LC_ALL=C sort -u > "$want"
+        total=$(grep -c . "$want" || true)
+        if [ "$total" -eq 0 ]; then
+          skip "RELEASE_CHECK_PACKAGES 里没有有效包名，跳过固件包校验" "名单为空"
+        fi
+
+        found=$(awk -F ' - ' 'FNR==NR {want[$1]=1; next} ($1 in want) {print $1" - "$2}' "$want" "${manifests[@]}" | LC_ALL=C sort -u)
+        hit=$(printf '%s\n' "$found" | awk 'NF {c++} END {print c+0}')
+        missing=$(comm -23 "$want" <(printf '%s\n' "$found" | awk -F ' - ' 'NF {print $1}' | LC_ALL=C sort -u))
+        miss_count=$(printf '%s\n' "$missing" | grep -c . || true)
+        echo "固件包校验：名单 $total 项，镜像清单命中 $hit 项，缺失 $miss_count 项"
+        if [ "$hit" -ne 0 ]; then printf '%s\n' "$found" | sed 's/^/  ✓ /'; fi
+        if [ "$miss_count" -ne 0 ]; then printf '%s\n' "$missing" | sed 's/^/  ✗ /'; fi
+
+        info=$(printf '%s\n' "$found" | awk '{printf "%s%s", (NR > 1 ? ", " : ""), $0} END {print ""}')
+        echo "RELEASE_PACKAGES_INFO=${info:-无}" >> "$GITHUB_ENV"
+        {
+          echo "### 🧾 ${{ env.FIRMWARE_TAG }} 固件包校验：$hit/$total 命中"
+          echo
+          echo '已在镜像软件包清单（`.manifest`）里核对以下关键组件确实装进了固件：'
+          echo
+          echo '```'
+          printf '%s\n' "$found"
+          if [ "$miss_count" -ne 0 ]; then printf '\n缺失：\n%s\n' "$missing"; fi
+          echo '```'
+        } >> "$GITHUB_STEP_SUMMARY"
+
+        if [ "$miss_count" -eq 0 ]; then
+          echo "✅ 关键组件全部在固件内"
+          exit 0
+        fi
+        if [ "$CONFIG_CHECK" = warn ]; then
+          echo "::warning title=固件缺少关键组件::$miss_count/$total 项没有出现在镜像清单里（详见 Job Summary），CONFIG_CHECK=warn 继续发布"
+        else
+          echo "::error title=固件缺少关键组件::$miss_count/$total 项没进镜像（详见 Job Summary），终止发布，免得 Release 静默少了功能"
+          exit 1
+        fi
 
     - name: Upload Firmware To Artifact(将固件上传到Artifact)
       if: steps.compile.outputs.status == 'success' && env.FIRMWARE_RELEASE != 'true'
@@ -287,5 +360,6 @@ jobs:
           - 🔑 默认密码: password
           ### 🧊 固件版本
           - 固件内核版本：${{ env.VERSION_KERNEL }}
+          - 已校验固件组件：${{ env.RELEASE_PACKAGES_INFO }}
           - 固件编译前最后一次➦[主源码](${{ env.REPO_URL }})更新记录
           - ${{ env.VERSION_INFO }}
