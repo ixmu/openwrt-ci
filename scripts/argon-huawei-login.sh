@@ -43,6 +43,14 @@ if [ ! -f "$style_src" ]; then
 	exit 1
 fi
 
+# 给 ?v= 用的版本号：取样式内容的哈希，不取 mtime。外观没改时哈希不变、浏览器缓存继续
+# 生效；改过一笔 URL 立刻变，刷机后不会还端着一份旧 CSS 以为「样式没进去」。argon 2.x
+# 的 lua 模板没有求值能力，只能在打补丁这一步把哈希当字面量写进 <link>。
+style_ver=$(sha256sum "$style_src" 2>/dev/null | awk '{print substr($1, 1, 12)}' || true)
+if [ -z "$style_ver" ]; then
+	style_ver=$(stat -c %Y "$style_src" 2>/dev/null || echo 0)
+fi
+
 # ---------------------------------------------------------- 找出主题目录 ---
 # 常见落点逐个试：手工浅克隆、feeds 安装出来的符号链接、主题在 luci 仓库里的原始位置。
 # 用 -d 判断（会跟符号链接），feeds install 生成的是链接目录。
@@ -86,8 +94,7 @@ while IFS= read -r theme; do
 		continue
 	fi
 
-	# 样式文件本身：整文件覆盖，天然幂等；mtime 变成构建时间，模板里的 ?v= 会跟着变，
-	# 顺便解决刷机后浏览器还拿旧 CSS 的问题。
+	# 样式文件本身：整文件覆盖，天然幂等。
 	cp "$style_src" "$cssdir/huawei-login.css"
 	chmod 0644 "$cssdir/huawei-login.css"
 
@@ -95,16 +102,17 @@ while IFS= read -r theme; do
 
 	# --- argon 3.x：ucode 模板 ---
 	# head.ut 是登录页和后台共用的 <head>，所以包一层 is_login 判断，后台完全不沾。
-	# stat() 取 mtime 当版本号，和主题自己给 base.css 加的版本参数保持一致的写法。
+	# 版本号用上面算好的内容哈希；不用主题那套 stat(...).mtime，因为 cp 之后 mtime
+	# 就是构建时间，同一份样式重新编译也会变，白白让浏览器重新拉一次。
 	head_ut="$theme/ucode/template/themes/argon/head.ut"
 	if [ -f "$head_ut" ]; then
 		anchor='<!-- Stylesheets -->'
 		if grep -qF 'huawei-login.css' "$head_ut"; then
 			linked=yes
 		elif [ "$(grep -cF "$anchor" "$head_ut")" = 1 ]; then
-			cat >"$snippet" <<'UTPL'
+			cat >"$snippet" <<UTPL
 	{% if (is_login): %}
-	<link rel="stylesheet" href="{{ media }}/css/huawei-login.css?v={{ stat('/www' + media + '/css/huawei-login.css')?.mtime ?? 0 }}">
+	<link rel="stylesheet" href="{{ media }}/css/huawei-login.css?v=$style_ver">
 	{% endif %}
 UTPL
 			sed -i "\|$anchor|r $snippet" "$head_ut"
@@ -128,7 +136,7 @@ UTPL
 		if grep -qF 'huawei-login.css' "$header_htm"; then
 			linked=yes
 		elif [ "$(grep -cF "$anchor" "$header_htm")" = 1 ]; then
-			printf '\t<link rel="stylesheet" href="<%%=media%%>/css/huawei-login.css">\n' >"$snippet"
+			printf '\t<link rel="stylesheet" href="<%%=media%%>/css/huawei-login.css?v=%s">\n' "$style_ver" >"$snippet"
 			sed -i "\|$anchor|r $snippet" "$header_htm"
 			grep -qF 'huawei-login.css' "$header_htm" || {
 				echo "::error title=登录页样式未生效::$header_htm 插入 <link> 失败" >&2

@@ -12,6 +12,15 @@
  *   是给 argon 3.x（LiBwrt 6.x 用的 master）的「登录页居中」布局准备的 —— 那条
  *   的特异度和主题自带的相同，靠本文件加载在后取胜。
  *
+ * 宽屏布局：左侧 40%（--hw-panel-width）深蓝品牌栏（.login-page::before，
+ * position:fixed），右侧剩下的部分放白色登录卡片。卡片要落在「右半区」正中而不是
+ * 整页正中（否则左右边距不对称、还会压在品牌栏边缘上），做法是给 .login-page 加一条
+ * 等于品牌栏宽度的 padding-inline-start，把 flex 容器的内容区整体推进右半区；
+ * 窄屏品牌栏收掉时，这条内边距必须在下面的媒体查询里同步复位，不然卡片会偏右。
+ *
+ * 页脚（Powered by LuCI / ArgonTheme vX / 固件版本）整块隐藏：企业设备的用户端
+ * 登录页不对外暴露上游软件和版本号，需要看版本可以进后台或 /cgi-bin/luci/admin。
+ *
  * 已知代价（有意为之）：装了 luci-app-argon-config 之后，「登录页样式 / 登录页
  * 壁纸 / 登录页毛玻璃」三项对登录页不再有效果（这里把外观固定成下面的样子），
  * 后台页面的壁纸、毛玻璃、配色照常生效。
@@ -30,6 +39,8 @@
 	--hw-radius: 14px;
 	--hw-shadow: 0 18px 45px rgba(18, 42, 90, .16);
 	--hw-panel: linear-gradient(140deg, #0b1f3a 0%, #14487f 55%, #0b6bd8 100%);
+	/* 品牌栏宽度只写这一处：.login-page 的左内边距和 ::before 的宽度共用它 */
+	--hw-panel-width: 40%;
 
 	box-sizing: border-box;
 	display: flex !important;
@@ -40,8 +51,8 @@
 	height: auto !important;
 	min-height: 100vh !important;
 	min-height: 100dvh !important;
-	padding: 2rem 1rem !important;
-	background: radial-gradient(1100px 620px at 18% 8%, #f8fbff 0%, rgba(248, 251, 255, 0) 62%),
+	padding: 2rem 1rem 2rem calc(var(--hw-panel-width) + 1.5rem) !important;
+	background: radial-gradient(1100px 620px at 45% 8%, #f8fbff 0%, rgba(248, 251, 255, 0) 62%),
 		linear-gradient(135deg, #eaeff8 0%, #d8e3f3 100%) !important;
 	color: var(--hw-text);
 	color-scheme: light;
@@ -50,7 +61,12 @@
 /* 左侧深蓝品牌栏：华为一贯的「左图右卡片」排版 */
 .login-page::before,
 .login-page[data-login-style]::before {
-	content: "企业级网络设备\AEnterprise Network Device";
+	/*
+	 * 换行必须写成 6 位十六进制的 \00000A。CSS 转义最多吃 6 个十六进制位，
+	 * 简写的 \AE 会被连读成 U+00AE（®），页面就变成「企业级网络设备®nterprise
+	 * Network Device」。要写成 \A 则必须补一个空格当终止符，而那个空格会显形。
+	 */
+	content: "企业级网络设备\00000AEnterprise Network Device";
 	position: fixed;
 	inset: 0 auto 0 0;
 	z-index: 0;
@@ -58,24 +74,49 @@
 	flex-direction: column;
 	align-items: center;
 	justify-content: center;
-	width: 40%;
-	background: var(--hw-panel);
+	width: var(--hw-panel-width);
+	/*
+	 * 三圈同心圆当「信号波」装饰，透明度 4%~6%，只做出一点层次、不抢文字。
+	 * 不用「一个颜色写两个位置」的紧凑写法（transparent 0 6.5rem）：那种多位置色标
+	 * 老 Safari 不认，一旦判为非法，整条 background 简写连同蓝底一起丢掉，品牌栏会
+	 * 变成透明。这里把每个色标都写死一个位置，靠同一位置的硬切分画 1px 圆环。
+	 */
+	background:
+		radial-gradient(circle at 50% 50%, transparent 6.5rem, rgba(255, 255, 255, .06) 6.5rem,
+			rgba(255, 255, 255, .06) 6.56rem, transparent 6.56rem),
+		radial-gradient(circle at 50% 50%, transparent 9.5rem, rgba(255, 255, 255, .05) 9.5rem,
+			rgba(255, 255, 255, .05) 9.56rem, transparent 9.56rem),
+		radial-gradient(circle at 50% 50%, transparent 12.5rem, rgba(255, 255, 255, .04) 12.5rem,
+			rgba(255, 255, 255, .04) 12.56rem, transparent 12.56rem),
+		radial-gradient(30rem 30rem at 78% 10%, rgba(120, 190, 255, .18), transparent 62%),
+		var(--hw-panel);
 	color: #eaf1ff;
-	font-size: clamp(1.25rem, 2.1vw, 1.9rem);
+	font-size: clamp(1.05rem, 1.7vw, 1.5rem);
 	font-weight: 600;
-	letter-spacing: .3em;
-	line-height: 2.4;
+	/* .3em 加两行行高 2.4 会把中文摊得很散；收紧后两行才像一句成组的话 */
+	letter-spacing: .18em;
+	line-height: 2;
 	text-align: center;
 	text-shadow: 0 2px 12px rgba(0, 0, 0, .35);
 	white-space: pre-line;
 }
 
-/* 窄屏放不下品牌栏，退回纯卡片 */
+/* 窄屏放不下品牌栏：退回「纯卡片 + 整页居中」，内边距必须一起复位 */
 @media screen and (max-width: 900px) {
+
+	.login-page,
+	.login-page[data-login-style] {
+		padding: 2rem 1rem !important;
+	}
 
 	.login-page::before,
 	.login-page[data-login-style]::before {
 		display: none;
+	}
+
+	.login-page .login-container .login-form,
+	.login-page[data-login-style] .login-container .login-form {
+		padding: 1.9rem 1.4rem 1.7rem !important;
 	}
 }
 
@@ -99,7 +140,7 @@
 	z-index: 1;
 	display: block !important;
 	/* 2.x 末尾有 margin-left:0 !important; width:100%，只能同样用 !important 顶掉 */
-	width: min(100%, 23rem) !important;
+	width: min(100%, 24rem) !important;
 	max-width: 100% !important;
 	height: auto !important;
 	min-height: 0 !important;
@@ -125,7 +166,8 @@
 	max-width: none !important;
 	height: auto !important;
 	min-height: 0 !important;
-	padding: 2rem 2rem 1.25rem !important;
+	/* 页脚去掉后卡片底部不留灰字了，下内边距收到和上内边距同一量级才不空 */
+	padding: 2.1rem 2rem 1.9rem !important;
 	background: none !important;
 	-webkit-backdrop-filter: none !important;
 	backdrop-filter: none !important;
@@ -140,7 +182,7 @@
 	align-items: center;
 	justify-content: flex-start !important;
 	width: 100%;
-	margin: 0 0 .35rem !important;
+	margin: 0 0 .5rem !important;
 	padding: 0 !important;
 	color: var(--hw-text) !important;
 	text-decoration: none;
@@ -155,10 +197,16 @@
 .login-page[data-login-style] .login-container .login-form .brand .brand-text {
 	color: var(--hw-text) !important;
 	font-family: inherit !important;
-	font-size: 1.375rem !important;
+	font-size: 1.5rem !important;
 	font-weight: 600;
-	letter-spacing: .02em;
-	line-height: 1.35;
+	letter-spacing: .01em;
+	line-height: 1.3;
+	/* 主机名很长时截断，不折行顶开下面的表单（flex item 要先解除 min-width:auto） */
+	min-width: 0;
+	max-width: 100%;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
 }
 
 .login-page .login-container .login-form .brand::after,
@@ -167,7 +215,7 @@
 	display: block;
 	flex: 0 0 100%;
 	width: 100%;
-	margin-top: .3rem;
+	margin-top: .35rem;
 	color: var(--hw-muted);
 	font-size: .8125rem;
 	font-weight: 400;
@@ -178,7 +226,7 @@
 .login-page[data-login-style] .login-container .login-form .form-login {
 	width: 100% !important;
 	min-width: 0;
-	margin: 1.75rem 0 0 !important;
+	margin: 1.6rem 0 0 !important;
 	padding: 0 !important;
 	gap: .9rem;
 }
@@ -228,7 +276,8 @@
 	min-width: 0;
 	box-sizing: border-box;
 	margin: 0 !important;
-	padding: .7rem .9rem .7rem 2.9rem !important;
+	/* 输入框加高到和按钮同一量级，两个字段 + 按钮的三段节奏才一致 */
+	padding: .8rem .9rem .8rem 2.9rem !important;
 	border: 1px solid var(--hw-field-border) !important;
 	/* argon 2.x 的 dark.css 里有 border-radius:0 !important，这里必须同样加 !important */
 	border-radius: 8px !important;
@@ -290,10 +339,10 @@
 .login-page[data-login-style] .login-container .login-form .form-login .cbi-button-apply {
 	display: block;
 	width: 100% !important;
-	min-height: 2.75rem;
+	min-height: 2.9rem;
 	height: auto;
-	margin: .4rem 0 0 !important;
-	padding: .7rem 1rem !important;
+	margin: .6rem 0 0 !important;
+	padding: .75rem 1rem !important;
 	border: 0;
 	border-radius: 8px;
 	background-color: var(--hw-accent) !important;
@@ -335,39 +384,12 @@
 	overflow-x: auto;
 }
 
-/* 版本信息行：华为在卡片底部也留一行灰字 */
+/*
+ * 上游的版本页脚整块隐藏（Powered by LuCI / ArgonTheme vX / ImmortalWrt 版本号）。
+ * 保留规则而不是删掉 DOM：脚本那边坚持「只加样式、少动结构」，万一将来想恢复，
+ * 把 display:none 换成需要的样式即可，登录页模板不用回滚。
+ */
 .login-page .login-container footer,
 .login-page[data-login-style] .login-container footer {
-	position: static !important;
-	display: block !important;
-	width: 100%;
-	box-sizing: border-box;
-	margin: 1.5rem 0 0 !important;
-	padding: 1rem 0 0 !important;
-	border-top: 1px solid #eef0f3;
-	color: var(--hw-muted) !important;
-	font-size: .75rem;
-	line-height: 1.6;
-	text-align: center;
-	white-space: normal;
-	overflow: visible;
-	overflow-wrap: anywhere;
-}
-
-.login-page .login-container footer a,
-.login-page[data-login-style] .login-container footer a {
-	color: inherit !important;
-	text-decoration: none;
-}
-
-.login-page .login-container footer a:hover,
-.login-page[data-login-style] .login-container footer a:hover {
-	color: var(--hw-accent) !important;
-	text-decoration: underline;
-}
-
-.login-page .login-container footer .login-footer-links,
-.login-page[data-login-style] .login-container footer .login-footer-links {
-	gap: .25rem .75rem;
-	margin-bottom: .25rem;
+	display: none !important;
 }
