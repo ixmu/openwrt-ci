@@ -19,6 +19,8 @@ on:
       # diy 脚本会调用同目录的 argon 登录页补丁，改它们同样影响编译产物
       - scripts/argon-huawei-login.sh
       - scripts/argon-huawei-login.css
+      # scripts/prune-release-assets.sh 故意不列在这里：它只影响发版最后一步的清理，
+      # 不影响镜像内容，改了它不值得重新编译；下次构建（不论什么理由触发）自然会用到最新版
   schedule:
     - cron: 0 19 * * *
 
@@ -429,12 +431,31 @@ jobs:
           - 💻 这是 ${{ env.FIRMWARE_TAG }} 平台使用的 OpenWrt 固件
           - ⚽ 固件源码: ${{ env.REPO_URL }}
           - 💝 源码分支: ${{ env.REPO_BRANCH }}
-          - 🌐 默认地址: 192.168.1.1
           - 🔑 默认密码: password
-          - 🏷️ 默认主机名: `Air-<MAC 后 4 位>`（取物理 LAN 口 MAC，首次开机时生成，仅生效一次，之后改名不会被覆盖；上一批镜像的 `AP-<同一后缀>` 会在刷机后自动改名）
+          - 🏷️ 默认主机名: `Air-<MAC 后 4 位>`（取 **WAN 侧** 那颗出厂 MAC（fur-602 是 Factory@0x24，即 `eth0.2` 上的 `macaddr`）；这块板的 `eth0` 每次开机都会被内核摇一个随机 MAC，取 LAN 口那侧后缀会跟着重启变，细节见 README。首次开机生成且仅生效一次，之后自行改名不会被覆盖；上一批镜像的 `AP-<同一后缀>` 会在刷机后自动改名）
+          - 🌐 默认网络形态: **纯 AP**（`/etc/uci-defaults/99_net_ap_mode`）。首次开机把四个交换口并进同一条 VLAN、`br-lan` 只留 `eth0.1`、lan 改成 DHCP 客户端、本机 DHCP/DNS 关掉，因此 **没有固定的 192.168.1.1**，地址由上级路由分配；交换机里没有 wan 段、或 lan 静态地址被改过的配置不会被动手。改回路由器模式：
+            ```sh
+            uci set network.lan.proto='static'
+            uci set network.lan.ipaddr='192.168.1.1'
+            uci set network.lan.netmask='255.255.255.0'
+            uci -q delete dhcp.lan.ignore
+            uci -q delete dhcp.lan.authoritative
+            uci set network.@switch_vlan[0].ports='1 2 3 6t'   # 另一条 VLAN 补回 '0 6t'
+            uci set network.@device[0].ports='eth0.1'          # 需要 WAN 时把 eth0.2 挂回 wan
+            uci commit network dhcp
+            /etc/init.d/network restart
+            ```
           - 🚫 IPv6 ULA: 默认已禁用，不生成 `fdXX::/48`（sysupgrade 遗留的旧前缀也会被清掉）
           ### 🧊 固件版本
           - 固件内核版本：${{ env.VERSION_KERNEL }}
           - 已校验固件组件：${{ env.RELEASE_PACKAGES_INFO }}
           - 固件编译前最后一次➦[主源码](${{ env.REPO_URL }})更新记录
           - ${{ env.VERSION_INFO }}
+    - name: Prune Stale Release Assets(清理发布页上的历史残留固件)
+      if: steps.compile.outputs.status == 'success' && env.FIRMWARE_RELEASE == 'true'
+      # ncipollo/release-action 的 allowUpdates 只增不删：机型换过之后（360-t7 → fur-602）
+      # 旧镜像会永远留在同一个 tag 上。这一步拿本次固件目录当清单，把不在清单里的历史
+      # 固件删掉；比对不上或上传失败时它一个都不删，也不会把发版判红。细节见脚本开头。
+      env:
+        GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      run: bash "$GITHUB_WORKSPACE/scripts/prune-release-assets.sh" "${{ env.FIRMWARE_TAG }}" "$FIRMWARE_PATH"

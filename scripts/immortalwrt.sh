@@ -331,6 +331,284 @@ fi
 DTC
 chmod 755 "$hostdir/99_drop_turboacc_config"
 
+# 出厂网络形态改成「纯 AP」：单条 VLAN + lan 走 DHCP 客户端 + 关掉本机 DHCP。
+# 真机（fur-602）上双 VLAN 软桥 + 野 DHCP 就是「网页卡、下挂设备连内网很快掉线」的
+# 两条根因，判断条件和取舍全部写在脚本开头的注释里。排在 99_device_hostname 之后跑
+# （文件排序决定，'n' > 'd'），主机名那 4 位后缀仍然取自 WAN 侧那颗出厂 MAC。
+cat > "$hostdir/99_net_ap_mode" <<'NAM'
+#!/bin/sh
+# 由 scripts/immortalwrt.sh 注入：把出厂的「路由器」网络配置改成纯无线 AP 的形状。
+#
+# 为什么要改：这批固件的实际用法是挂在主路由下面、四个口全接内网的有线+无线 AP，
+# 但镜像是按路由器出厂的，有两处和这个用法对不上，而且都直接表现为「很卡、经常掉线」：
+#
+#   1) 本机 dnsmasq 是 authoritative 的 DHCP 服务器。接进现有内网就多出一个野 DHCP，
+#      客户端可能拿到和内网不通的地址（真机首次开机就把笔记本发成了 192.168.1.161，
+#      12 小时租期，见设备上的 /tmp/dhcp.leases），症状正是「过这台设备的设备连内网
+#      其他机器很快掉线」。→ lan 改成 DHCP 客户端，本机 DHCP 关掉。
+#   2) mt7981 的出厂布局是 vlan1 = lan1/2/3 + CPU(tag)、vlan2 = wan + CPU(tag)，两条
+#      VLAN 各带一个 untagged 的 CPU 成员。想让四个口之间纯交换，就得把 eth0.1 和
+#      eth0.2 一起软桥进 br-lan（LuCI 里把 WAN 口也勾进 lan 就是这个效果），此后每个
+#      跨 VLAN 的帧都得进一次 CPU 再回注：mt753x 的硬件转发（内核那句
+#      `LAN/WAN VLAN setting=wllll`）只做 vlan1 内部的端口互换，跨 vlan 只能交给 CPU；
+#      mtkhnat 看到的又是同一个 MAC 在 eth0.1/eth0.2 上的两份视图，广播（ARP、IPv6 ND）
+#      还会在两条 VLAN 上各复制一份。双核 A53 忙于 ARP/ND 时的表现就是网页卡、下挂
+#      设备时断时续。
+#      → 把四个物理口并进同一条 VLAN（CPU 保持打 tag），br-lan 只留 eth0.1，二层转发
+#        交回交换机自己做。这条已经在真机（fur-602，10.0.0.75）上验过：改后 br-lan =
+#        eth0.1+ra0+rax0、port0..3 的 pvid 全成 1、eth0.2 不再挂在桥上。
+#
+# 只在这两种情况下动手，其余一律认为用户自己配过，不碰：
+#   A. 出厂路由器态：lan 是 static，且 lan 的桥成员里有 eth0.N 这种交换机 VLAN 子接口；
+#   B. 用户自己在 LuCI 里把两条 VLAN 软桥到了一起：lan 的桥成员里有两条 eth0.N。
+# （A/B 之外——已经是 DHCP 客户端、只挂一条 VLAN、或者压根没有 swconfig 段——直接放弃，
+#  并且仍然返回 0 让本脚本自我删除，不会每次开机都再来判断一遍。）
+#
+# 代价（都是有意的，回退命令见 README「出厂网络形态」一节）：
+#   - 设备自己不再有 192.168.1.1 这个静态地址，IP 全靠上级路由的 DHCP；上游没有 DHCP
+#     时设备会拿不到地址，只能进 shell 或 failsafe 手工配一个。
+#   - 四个口进同一条 VLAN 后口与口之间不再隔离，也没有出厂那个「WAN 口」了。
+#   - 无线侧照旧必经 CPU（ra0/rax0 就挂在 br-lan 上），单 VLAN 只解决有线↔有线。
+#   - 只删 network.wan / network.wan6 和引用 wan 的转发规则，firewall 里的 wan zone 与
+#     那些 src='wan' 的规则保留：想回到路由器模式，重新建一个 wan 接口就立刻接得上。
+#     真机验证过：wan 接口删掉、zone 留着，fw4 与 LuCI 都不报错（设备当前就是这个状态）。
+#
+# 顺带一条容易踩的坑：本脚本必须排在 99_device_hostname 之后（文件排序决定，'n' > 'd'）。
+# 主机名那 4 位后缀取的是 WAN 侧 MAC，也就是 eth0.2 上那条由 board.d 写死的出厂
+# macaddr；这里删的是 network.wan 这个接口段，@device 段里 eth0.2 的 macaddr 不动，
+# 所以就算将来本脚本被重跑、后缀也不会变成内核摇出来的随机 MAC。
+: "${UCI:=uci}"	# 单元测试时可换成 "uci -c /tmp/xxx"，真机首启走默认的 uci
+
+say() { echo "[ap-mode] $*"; }
+# 去重后按数值升序连成空格串；$1 里是空白分隔的端口号
+norm() {
+	printf '%s\n' $1 | sed '/^$/d' | sort -un | tr '\n' ' ' | sed 's/ $//'
+}
+# 去重（保持首次出现顺序），用于端口名这类非数字串
+uniq_list() {
+	out=""
+	for x in $1; do
+		dup=""
+		for y in $out; do
+			[ "$y" = "$x" ] && dup=1
+		done
+		[ -n "$dup" ] || out="$out $x"
+	done
+	printf '%s' "$out" | sed 's/^ //'
+}
+# 把成员列表改写成显式 list（LuCI 保存出来的就是这个形状）：$2 = 选项名
+# （bridge 用 ports，老式 interface 用 ifname），$3 = 空白分隔的成员。
+# 不直接 uci set 成 "eth0.1 ra0" 这种串，是不想赌 netifd 会不会按空白拆一个
+# 字符串型的 ports/ifname —— 现代配置里没有这个疑问，老配置里 ifname 确实能这么写。
+set_members() {
+	$UCI -q delete "$1.$2"
+	for m in $3; do
+		$UCI add_list "$1.$2=$m"
+	done
+}
+
+lan_dev=$($UCI -q get network.lan.device)
+lan_ifname=$($UCI -q get network.lan.ifname)
+lan_members="$lan_ifname"
+lan_dev_idx=""
+if [ -n "$lan_dev" ]; then
+	i=0
+	while $UCI -q show "network.@device[$i]" >/dev/null 2>&1; do
+		if [ "$($UCI -q get network.@device[$i].name)" = "$lan_dev" ]; then
+			lan_members="$lan_members $($UCI -q get network.@device[$i].ports)"
+			lan_dev_idx=$i
+		fi
+		i=$((i+1))
+	done
+fi
+
+# lan 桥成员里形如 eth0.1 / eth1.2 的交换机 VLAN 子接口，就是我们要合并的对象
+lan_ifaces=""
+lan_vids=""
+for m in $lan_members; do
+	case "$m" in
+		*.*)
+			vid=${m##*.}
+			case "$vid" in
+				*[!0-9]*|"") continue ;;
+			esac
+			lan_ifaces="$lan_ifaces $m"
+			lan_vids="$lan_vids $vid"
+			;;
+	esac
+done
+
+lan_proto=$($UCI -q get network.lan.proto)
+iface_count=0
+for x in $lan_ifaces; do iface_count=$((iface_count+1)); done
+
+if [ -z "$lan_ifaces" ]; then
+	say "lan 桥成员里没有交换机 VLAN 子接口（成员：${lan_members:-无}），不动"
+	exit 0
+fi
+lan_ipaddr=$($UCI -q get network.lan.ipaddr)
+if [ "$iface_count" -lt 2 ]; then
+	# 只挂一条 VLAN：只有「出厂那副路由器样子」才动手，即 lan 还是 static 且地址没改过。
+	# 用户自己把 LAN 地址改成别的（哪怕是 10.0.0.1）就说明他是当路由器在用，不碰。
+	if [ "$lan_proto" != "static" ]; then
+		say "lan 已是 $lan_proto 且只挂一条 VLAN（$lan_ifaces），像是已经改过，不动"
+		exit 0
+	fi
+	case "$lan_ipaddr" in
+		192.168.1.1|"") : ;;
+		*) say "lan 是 static 但地址被改成了 $lan_ipaddr（出厂是 192.168.1.1），按用户自己的路由器配置处理，不动"
+		   exit 0 ;;
+	esac
+fi
+if [ -z "$($UCI -q show network | grep '^network\.\(@switch_vlan\|switch_vlan\)')" ]; then
+	say "没有 swconfig 的 switch_vlan 段（DSA 布局或用户删过），不动"
+	exit 0
+fi
+
+# 出厂 wan 挂在交换机的哪条 VLAN 上（eth0.2 → vid 2）。这条也要一起并进来，否则
+# 「四个口全接内网」之后还得留着一个只能当 WAN 的口；用户自己接的非 VLAN 接口
+# （eth1、ppp、qmi…）取不到 vid，既不合并也不删。
+lan_vids_orig="$lan_vids"
+wan_dev=$($UCI -q get network.wan.device)
+wan_vid=""
+case "$wan_dev" in
+	*.*) wan_vid=${wan_dev##*.} ;;
+esac
+case "$wan_vid" in
+	""|*[!0-9]*) wan_vid="" ;;
+esac
+absorb_wan=""
+if [ -n "$wan_vid" ]; then
+	# 只要 wan 挂在某条交换机 VLAN 上就删掉它：被并掉的那条 VLAN 只剩打 tag 的 CPU 口，
+	# 留着 wan 等于留一个连不到任何前面板口的接口（用户手工软桥出双 VLAN 时就是这副样子，
+	# 一个永远拿不到地址的 DHCP 客户端挂在那里）。vid 已经在合并名单里时不必再加一遍。
+	absorb_wan=1
+	seen=""
+	for w in $lan_vids; do
+		[ "$w" = "$wan_vid" ] && seen=1
+	done
+	[ -n "$seen" ] || lan_vids="$lan_vids $wan_vid"
+fi
+
+# 主 VLAN 取「lan 桥成员里编号最小的那条」（fur-602 出厂是 lan=1、wan=2）。用编号而不是
+# 「列表里第一个」，用户自己把两条 VLAN 反序软桥进桥时结果才一样；也不把刚加进来的 wan
+# vid 算进候选，免得在 lan=2/wan=1 这种板子上把 WAN 那条当成主 VLAN、br-lan 换了 MAC。
+primary_vid=$(norm "$lan_vids_orig")
+primary_vid=${primary_vid%% *}
+merge_idx=""
+merge_vids=""
+port_union=""
+cpu_ports=""
+k=0
+while $UCI -q show "network.@switch_vlan[$k]" >/dev/null 2>&1; do
+	v=$($UCI -q get network.@switch_vlan[$k].vlan)
+	hit=""
+	for w in $lan_vids; do
+		[ "$w" = "$v" ] && hit=1
+	done
+	if [ -n "$hit" ]; then
+		merge_idx="$merge_idx $k"
+		merge_vids="$merge_vids $v"
+		for tok in $($UCI -q get network.@switch_vlan[$k].ports); do
+			case "$tok" in
+				*t) cpu_ports="$cpu_ports ${tok%t}" ;;
+				*u) port_union="$port_union ${tok%u}" ;;
+				*)  port_union="$port_union $tok" ;;
+			esac
+		done
+	fi
+	k=$((k+1))
+done
+
+if [ -z "$merge_idx" ]; then
+	say "lan 要的是 VLAN $lan_vids，但交换机里没有对应的段，不动"
+	exit 0
+fi
+
+# 并进来的物理口一律 untagged（swconfig 会顺带把 PVID 改过来），原先打 tag 的 CPU 口保持打 tag
+tagged_new=""
+for p in $(uniq_list "$cpu_ports"); do
+	tagged_new="$tagged_new ${p}t"
+done
+tagged_new=$(printf '%s' "$tagged_new" | sed 's/^ //')
+ports_new=$(norm "$port_union")
+[ -n "$ports_new" ] && [ -n "$tagged_new" ] && ports_new="$ports_new $tagged_new"
+ports_new=$(printf '%s' "$ports_new" | sed 's/  */ /g; s/^ //; s/ $//')
+if [ -z "$ports_new" ]; then
+	say "要合并的 VLAN 里一个成员口都没解析出来，不动"
+	exit 0
+fi
+
+first=1
+for idx in $merge_idx; do
+	if [ "$first" = 1 ]; then
+		$UCI set "network.@switch_vlan[$idx].ports=$ports_new"
+		first=0
+	else
+		# 被并掉的那条 VLAN 只留打 tag 的 CPU 口：eth0.N 子接口仍然存在（board.d 写进
+		# @device 段的出厂 macaddr 还指着它，主机名后缀就取自那条），但它不再有任何
+		# 前面板成员口，也就不可能再把帧送回 CPU。
+		$UCI set "network.@switch_vlan[$idx].ports=$tagged_new"
+	fi
+done
+
+# br-lan 只留主 VLAN 的子接口 + 原本的非 VLAN 成员（ra0/rax0 之类）
+new_members=""
+for m in $lan_members; do
+	case "$m" in
+		*.*) [ "${m##*.}" = "$primary_vid" ] || continue ;;
+	esac
+	new_members="$new_members $m"
+done
+new_members=$(uniq_list "$new_members")
+[ -n "$lan_dev_idx" ] && set_members "network.@device[$lan_dev_idx]" ports "$new_members"
+[ -n "$lan_ifname" ] && set_members network.lan ifname "$new_members"
+
+$UCI set network.lan.proto='dhcp'
+$UCI -q delete network.lan.ipaddr
+$UCI -q delete network.lan.netmask
+$UCI -q delete network.lan.gateway
+$UCI -q delete network.lan.dns
+$UCI -q delete network.lan.ip6assign
+
+# 删掉出厂的 wan 接口，连同它的 dhcpv6 兄弟（wan 没了之后 odhcpd/fw4 会一直报找不到
+# 设备）。firewall 里的 wan zone 和那些 src='wan' 的规则一律保留：想回到路由器模式，
+# 重新建一个 wan 接口就立刻接得上。
+if [ -n "$absorb_wan" ]; then
+	# 21.02 出厂写的是 device='.wan'，也有版本/手工配置用 '@wan' 或直接写接口名，三种都认
+	wan6_dev=$($UCI -q get network.wan6.device)
+	case "$wan6_dev" in .wan|@wan|wan) $UCI -q delete network.wan6 ;; esac
+	$UCI delete network.wan
+	# 引用 wan 的转发规则（lan→wan、wan→lan、wan→*）留着没意义。从后往前删，删掉一条
+	# 之后的下标才不会错位；计数只认「段声明」那一行，uci show 会把每个选项也各输出一行。
+	n=$($UCI -q show firewall | grep -c '=forwarding$')
+	n=${n:-0}
+	while [ "$n" -gt 0 ]; do
+		n=$((n-1))
+		src=$($UCI -q get "firewall.@forwarding[$n].src")
+		dest=$($UCI -q get "firewall.@forwarding[$n].dest")
+		if [ "$src" = "wan" ] || [ "$dest" = "wan" ]; then
+			$UCI -q delete "firewall.@forwarding[$n]"
+		fi
+	done
+fi
+
+$UCI set dhcp.lan.ignore='1'
+$UCI set dhcp.lan.authoritative='0'
+
+$UCI commit network
+$UCI commit dhcp
+$UCI -q commit firewall
+
+say "单 VLAN 已生效：vlan $primary_vid ports='$ports_new'，br-lan 成员='$new_members'，lan=DHCP 客户端，本机 DHCP 已关${absorb_wan:+，出厂 wan（$wan_dev）已删}"
+
+# 读回确认，没改成功就返回非 0：uci-defaults 只有拿到 0 才删脚本，下次开机会再试一遍
+[ "$($UCI -q get network.lan.proto)" = "dhcp" ] || exit 1
+[ "$($UCI -q get dhcp.lan.ignore)" = "1" ] || exit 1
+exit 0
+NAM
+chmod 755 "$hostdir/99_net_ap_mode"
+
 # Web 登录页高仿华为企业路由（AR / AirEngine 系列）的管理界面。主题没编进固件时
 # 这个脚本自己会跳过，所以两条工作流都能直接调；细节和取舍见它开头的注释。
 "$script_dir/argon-huawei-login.sh"

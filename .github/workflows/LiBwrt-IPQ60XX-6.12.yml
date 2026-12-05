@@ -390,3 +390,11 @@ jobs:
           - 已校验固件组件：${{ env.RELEASE_PACKAGES_INFO }}
           - 固件编译前最后一次➦[主源码](${{ env.REPO_URL }})更新记录
           - ${{ env.VERSION_INFO }}
+    - name: Prune Stale Release Assets(清理发布页上的历史残留固件)
+      if: steps.compile.outputs.status == 'success' && env.FIRMWARE_RELEASE == 'true'
+      # ncipollo/release-action 的 allowUpdates 只增不删：机型换过之后（360-t7 → fur-602）
+      # 旧镜像会永远留在同一个 tag 上。这一步拿本次固件目录当清单，把不在清单里的历史
+      # 固件删掉；比对不上或上传失败时它一个都不删，也不会把发版判红。细节见脚本开头。
+      env:
+        GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      run: bash "$GITHUB_WORKSPACE/scripts/prune-release-assets.sh" "${{ env.FIRMWARE_TAG }}" "$FIRMWARE_PATH"
