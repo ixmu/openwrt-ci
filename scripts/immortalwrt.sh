@@ -4,6 +4,10 @@
 # 只有最后一条命令的返回值才会决定这一步成败。
 set -euo pipefail
 
+# 本脚本同目录下的辅助文件（argon 登录页样式）靠它定位。工作流是按
+# "$GITHUB_WORKSPACE/$DIY_SCRIPT" 的绝对路径调用本脚本的，手工跑 bash scripts/immortalwrt.sh 也能算对。
+script_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+
 # 升级固件时保留 owut 的自定义文件
 conf=package/base-files/files/etc/sysupgrade.conf
 # 路径自己补齐：源码树里没有这个文件时（换分支、换 fork）不要整脚本挂掉
@@ -122,3 +126,7 @@ uci commit network
 exit 0
 CUD
 chmod 755 "$hostdir/99_clear_ula_prefix"
+
+# Web 登录页高仿华为企业路由（AR / AirEngine 系列）的管理界面。主题没编进固件时
+# 这个脚本自己会跳过，所以两条工作流都能直接调；细节和取舍见它开头的注释。
+"$script_dir/argon-huawei-login.sh"

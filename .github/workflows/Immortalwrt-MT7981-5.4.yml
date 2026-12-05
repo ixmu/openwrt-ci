@@ -16,6 +16,9 @@ on:
       - .github/workflows/Immortalwrt-MT7981-5.4.yml
       - configs/mt7981-5.4.config
       - scripts/immortalwrt.sh
+      # diy 脚本会调用同目录的 argon 登录页补丁，改它们同样影响编译产物
+      - scripts/argon-huawei-login.sh
+      - scripts/argon-huawei-login.css
   schedule:
     - cron: 0 19 * * *
 
