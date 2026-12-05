@@ -8,6 +8,7 @@
 ## 项目说明 [![](https://img.shields.io/badge/-项目基本介绍-FFFFFF.svg)](#项目说明-)
 
 - 固件默认管理地址：`192.168.1.1` 默认用户：`root` 默认密码：`password`
+- MT7981 固件默认主机名：`AP-<MAC 后 4 位>`（取 LAN 口 MAC，首次开机由 `/etc/uci-defaults/99_ap_hostname` 生成，只改一次，之后可自行修改且不会被覆盖）
 - 源码：[LiBwrt](https://github.com/LiBwrt/openwrt-6.x)
 - 源码：[immortalwrt](https://github.com/immortalwrt/immortalwrt)
 - 云编译来源：https://github.com/haiibo/OpenWrt
