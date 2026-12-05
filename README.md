@@ -37,8 +37,9 @@
 - `RELEASE_CHECK_PACKAGES`：编译完再拿镜像自带的 `.manifest`（`bin/targets/<target>/<subtarget>/*.manifest`）复核关键组件是否真的**装进了固件**。`.config` 里的 `=y` 只能证明「被选中」，证明不了「装进了镜像」——被别的包 select 走、只进了另一个 profile 的 rootfs、依赖被拆成 `=m`，都会让功能在 Release 里悄悄消失。空格分隔、只列关键组件（全量核对会被 busybox 小程序和 `=m` 依赖刷满噪声），留空即跳过，松紧程度跟随 `CONFIG_CHECK`。
   - 条目可以写成 `pkg`（只要求出现在清单里），也可以写成 `pkg=版本`（额外要求清单里的版本**不低于**它，按 `sort -V` 比较，同一包在多份 `.manifest` 里时有一份达标即通过）。版本下限用来守住「修了 bug 的那个 `PKG_RELEASE` 真的进了镜像」——工具链缓存复用、feeds 没更新或旧 ipk 覆盖都会让固件静默退回旧版守护进程，Release 页面看起来却一模一样。
   - 版本下限要照抄 manifest 里的写法 `<PKG_VERSION>-<PKG_RELEASE>`，**不带 `r` 前缀**：ipk 版本号本来就是 `7.6.7.3-3` 这种形式（`base-files - 1-r0-<rev>` 里的 `r` 来自 revision 字符串本身，不是通用规则）。写成 `7.6.7.3-r3` 会被 `sort -V` 判成比 `7.6.7.3-3` 更新，真装上了照样报「版本不达标」，`strict` 下白跑一趟编译。
-  - MT7981 用它守 `mtk-wappd=7.6.7.3-2 mtk-bndstrg=7.6.7.3-3 mtwifi-cfg=1-3`：进程风暴修复（`-n` 前台模式 + 只轮询已存在的接口 + DAT 守卫）落在 `7.6.7.3-2`，`-3` 另含真机验证出来的“`option channel auto` 会让 band steering 静默失效”守卫；mtwifi-cfg 单独点名，因为 wifi reload 之后重新登记漫游守护进程的就是它。
-  - 下限是「不低于」，只在带新行为或新修复时才抬：源码里 bump 了 `PKG_RELEASE` 却留着旧下限，固件退回旧版守护进程照样是绿的，等于白守；反过来纯注释/文档改动不必抬，抬了只是把名单写得比实际需要更死。MT7981 的 `mtwifi-cfg` 就同时存在 `1-3`（加了 chip 级选项说明）和 `1-4`（补了 11k/11v 默认值的注释），名单写 `1-3` 两者都收。
+  - MT7981 用它守 `mtk-wappd=7.6.7.3-2 mtk-bndstrg=7.6.7.3-3 mtwifi-cfg=1-5 luci-app-mtwifi-cfg=2 wifi-dats=2`：进程风暴修复（`-n` 前台模式 + 只轮询已存在的接口 + DAT 守卫）落在 `7.6.7.3-2`，`mtk-bndstrg -3` 另含真机验证出来的“`option channel auto` 会让 band steering 静默失效”守卫；`mtwifi-cfg 1-5`/`luci-app-mtwifi-cfg 2`/`wifi-dats 2` 是“802.11k/v 默认开启”这一组（DAT 默认 `RRMEnable=1 WNMEnable=1`、LuCI 复选框默认勾上、出厂 DAT 同步带上 `WNMEnable=1`），三条一起守，免得只装上其中一条又变成“能发版但设备上不生效”。mtwifi-cfg 单独点名，因为 wifi reload 之后重新登记漫游守护进程的就是它。
+  - 下限是「不低于」，只在带新行为或新修复时才抬：源码里 bump 了 `PKG_RELEASE` 却留着旧下限，固件退回旧版守护进程照样是绿的，等于白守；反过来纯注释/文档改动不必抬，抬了只是把名单写得比实际需要更死。MT7981 的 `mtwifi-cfg` 就同时存在 `1-3`（加了 chip 级选项说明）、`1-4`（补了 11k/11v 默认值的注释）和 `1-5`（把默认值真改成 11k/11v 都开），名单写 `1-3` 时前两者都收，`1-5` 必须抬。
+  - 版本号取自哪里要先看清再抬：普通包是 `<PKG_VERSION>-<PKG_RELEASE>`；没写 `PKG_VERSION` 的包（`wifi-profile`/`wifi-dats` 这种）版本就等于 `PKG_RELEASE`，抬 `PKG_RELEASE` 直接写成 `2` 即可；LuCI 包相反，`luci.mk` 里是 `VERSION := $(PKG_VERSION)`，抬 `PKG_RELEASE` 在清单上根本看不见，只能抬 `PKG_VERSION`（`luci-app-mtwifi-cfg 1 -> 2`）。抬错了会让一次几小时的编译在最后一步报「版本不达标」。
   - 改 README 或 yaml 里的注释不会触发构建：`on.push.paths` 只列了真正影响产物的文件（workflow 自身、`configs/*.config`、两条 diy 脚本），免得文档改动白烧一次几小时的编译。
 
 其它固定行为：

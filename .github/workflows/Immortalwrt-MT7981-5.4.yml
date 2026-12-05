@@ -49,15 +49,21 @@ env:
   # .config 里 =y 只能证明「被选中」，证明不了「装进了镜像」（被别的包 select 走、
   # 只进了另一个 profile 的 rootfs、依赖拆成 =m 等都会让它悄悄消失）。
   # 空格分隔，只列关键组件；松紧程度跟随 CONFIG_CHECK。
-  # = 后面是版本下限：进程风暴修复（前台模式 + 只轮询已存在的接口 + DAT 守卫）落在
-  # 7.6.7.3-2；-3 另含“自动信道会让 band steering 失效”的守卫与 mtwifi-cfg 的 chip 级
-  # 选项说明。工具链缓存或旧 ipk 混进来就会静默回退成“能发版但设备照旧发烧”，
-  # 这里直接变红。mtwifi-cfg 也在名单里：漫游守护进程是靠它的
+  # = 后面是版本下限，只在“新行为必须被守住”时才抬，抬一次就等于要求镜像里带上那次改动：
+  #   mtk-wappd 7.6.7.3-2       前台模式(-n) + 只轮询已存在的接口，进程风暴修复
+  #   mtk-bndstrg 7.6.7.3-3     “自动信道会让 band steering 静默失效”的守卫
+  #   mtwifi-cfg 1-5            802.11k/11v 默认开启：DAT 默认值 RRMEnable=1、WNMEnable=1
+  #   luci-app-mtwifi-cfg 2     同上，LuCI 里 802.11v 默认勾上，保存时不会写回 ieee80211v=0
+  #   wifi-dats 2               出厂 DAT 里同步写上 WNMEnable=1
+  # 工具链缓存或旧 ipk 混进来就会静默回退成“能发版但设备照旧发烧”，这里直接变红。
+  # mtwifi-cfg 也在名单里：漫游守护进程是靠它的
   # mtwifi_restart_roaming_daemons() 在 wifi reload 后重新登记的。
   # 版本必须照抄 manifest 里的写法 <PKG_VERSION>-<PKG_RELEASE>，不要加 r 前缀：
   # sort -V 会把 7.6.7.3-r2 判成比 7.6.7.3-2 更新，真装对了也报“版本不达标”，
   # strict 下白跑一趟编译。（`base-files - 1-r0-<rev>` 里那个 r 来自 revision 字符串本身。）
-  RELEASE_CHECK_PACKAGES: mtk-wappd=7.6.7.3-2 mtk-bndstrg=7.6.7.3-3 mtwifi-cfg=1-3
+  # LuCI 包例外：luci.mk 里是 `VERSION := $(PKG_VERSION)`，抬 PKG_RELEASE 不会出现在清单上，
+  # 想让 LuCI 侧的改动在 manifest 里可见只能抬 PKG_VERSION（所以写 luci-app-mtwifi-cfg=2）。
+  RELEASE_CHECK_PACKAGES: mtk-wappd=7.6.7.3-2 mtk-bndstrg=7.6.7.3-3 mtwifi-cfg=1-5 luci-app-mtwifi-cfg=2 wifi-dats=2
   TZ: Asia/Shanghai
 
 jobs:
