@@ -16,24 +16,28 @@
 
 | 工作流 | 触发 | 源码 / 分支 | 配置文件 | 定制脚本 | Release Tag |
 | :-- | :-- | :-- | :-- | :-- | :-- |
-| `Immortalwrt-MT7981-5.4.yml` | 每天 03:00（Asia/Shanghai）、push、手动 | `ixmu/immortalwrt-mt798x` @ `codex/mtk-wappd-roaming`（PR 合入后改回 `openwrt-21.02`） | `configs/mt7981-5.4.config` | `scripts/immortalwrt.sh` | `Immortalwrt-MT7981-5.4` |
+| `Immortalwrt-MT7981-5.4.yml` | 每天 03:00（Asia/Shanghai）、push、手动 | `ixmu/immortalwrt-mt798x` @ `openwrt-21.02`（mtk-wappd / mtk-bndstrg，即 802.11k/v/r + IAPP 已合入） | `configs/mt7981-5.4.config` | `scripts/immortalwrt.sh` | `Immortalwrt-MT7981-5.4` |
 | `LiBwrt-IPQ60XX-6.12.yml` | 每天 03:00（Asia/Shanghai）、手动 | `LiBwrt/openwrt-6.x` @ `25.12-nss` | `configs/ipq60xx-6.12.config` | `scripts/libwrt.sh` | `LiBwrt-IPQ60XX-6.12` |
+
+两条工作流都带一个 `repo_branch` 输入：在 **Run workflow** 里填分支名就能临时换源码分支验证，不用为了试一个分支改文件（定时与 push 触发时输入为空，取 `env.REPO_BRANCH`）。
 
 工作流里可调的开关：
 
-- `CACHE_TOOLCHAIN`：是否用 `HiGarfield/cachewrtbuild` 缓存 toolchain。**缓存 key 不包含 `.config`**，只由 `REPO_BRANCH` + 机型决定，改配置不会让缓存失效。
+- `CACHE_TOOLCHAIN`：是否用 `HiGarfield/cachewrtbuild` 缓存 toolchain。缓存 key 只由 `REPO_BRANCH` + 机型决定，**不含 `.config`**，改配置不会让缓存失效；反过来，换分支（含上面的 `repo_branch` 输入）必然全量重建，MT7981 实测多花约 70 分钟。
 - `UPLOAD_BIN_DIR` / `FIRMWARE_RELEASE`：产物传 Artifact 还是直接发 Release。
 - `CONFIG_CHECK`：`make defconfig` 之后逐项核对 `CONFIG_FILE` 里请求的 `=y`/`=m` 是否仍然生效，分两类结果：
   - **未生效**：请求过、defconfig 后连 `=y`/`=m` 都没有（上游改名、删包或依赖不满足）。`strict`（默认）下立刻失败，避免白等几个小时后才发现插件没编进去；`warn` 只在 Job Summary 与注解里报告；`off` 跳过。
   - **改值**：开关还在，只是 `=y` 和 `=m` 互换（被别的选项 `select` 成内置，或依赖被拆成模块）。只写进 Job Summary，不会让构建失败。
   - 上游改名/删包导致 nightly 突然变红时，先按 Summary 的清单清理 config，再考虑临时用 `warn`。
+- `RELEASE_CHECK_PACKAGES`：编译完再拿镜像自带的 `.manifest`（`bin/targets/<target>/<subtarget>/*.manifest`）复核关键组件是否真的**装进了固件**。`.config` 里的 `=y` 只能证明「被选中」，证明不了「装进了镜像」——被别的包 select 走、只进了另一个 profile 的 rootfs、依赖被拆成 `=m`，都会让功能在 Release 里悄悄消失。空格分隔、只列关键组件（全量核对会被 busybox 小程序和 `=m` 依赖刷满噪声），留空即跳过，松紧程度跟随 `CONFIG_CHECK`。MT7981 用它守 `mtk-wappd mtk-bndstrg`。
 
 其它固定行为：
 
 - 每个工作流带 `concurrency` 排队，`timeout-minutes: 360`，`permissions: contents: write`（发布 Release 用）。
-- `Organize Files` 会校验 `sha256sums`、软件包目录和镜像是否真的存在（`ipk`/`apk` 两种后缀都收，切换源码分支后不用改工作流），并在 run 页面的 **Job Summary** 列出产物清单（文件名 + 大小）。
-- `MT7981` 的 push 触发带 `paths` 过滤：只有工作流、`configs/mt7981-5.4.config`、`scripts/immortalwrt.sh` 变动才会重新编译。
-- 新增机型时请在 config 顶部写上 `CONFIG_TARGET_BOARD` / `CONFIG_TARGET_SUBTARGET`（工作流靠它们拼缓存 key 和产物名，仓库里两个 config 都已经写好）。缺这两行时会退回从 `CONFIG_TARGET_xxx_yyy=y` 猜机型，猜不出来直接报错。
+- `Organize Files` 会校验 `sha256sums`、软件包目录和镜像是否真的存在（`ipk`/`apk` 两种后缀都收，切换源码分支后不用改工作流）。run 页面的 **Job Summary** 依次列出：产物清单（文件名 + 大小）、配置改值/未生效明细、固件包校验结果。
+- `MT7981` 的 push 触发带 `paths` 过滤：只有工作流、`configs/mt7981-5.4.config`、`scripts/immortalwrt.sh` 变动才会重新编译，改文档不会白烧一次构建。
+- 机型靠 config 里的 `CONFIG_TARGET_BOARD` / `CONFIG_TARGET_SUBTARGET` 两行识别（工作流用它们拼缓存 key 和产物目录名）。**完整 dump 常常自带这两行**，再在文件头补一份注释版就会出现重复；工作流只取第一条，多余的重复行不会被写进 `GITHUB_ENV`。缺这两行时退回从 `CONFIG_TARGET_xxx_yyy=y` 猜机型，猜不出来直接报错。
+- Release 正文里的内核版本取自 `.manifest` 的 `kernel` 行，只保留数字段（`ipk` 是 `5.4.284-1-<hash>`、`apk` 是 `6.12.118~<hash>-r1`，都截成 `5.4.284` / `6.12.118`）。
 
 ## 固件下载 [![](https://img.shields.io/badge/-编译状态及下载链接-FFFFFF.svg)](#固件下载-)
 
