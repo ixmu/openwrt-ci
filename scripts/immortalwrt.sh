@@ -139,46 +139,50 @@ exit 0
 CUD
 chmod 755 "$hostdir/99_clear_ula_prefix"
 
-# 软件 QoS（SQM/CAKE）已经从配置里拆掉，限速交给 MT7981 自己的硬件调度器
-# （PPE/QDMA 的 HQoS）。驱动里 hook_toggle（硬件 NAT）和 qos_toggle（硬件 QoS）默认
-# 都是 0，真正的开关由 mtkhqos_util 的 /sbin/mtkhqos 在开机时按 /etc/config/mtkhqos
-# 往 /sys/kernel/debug/hnat/* 里写，所以「想改默认行为」就改这份随包配置 —— 和上面
-# 改 config_generate 是同一种做法。
+# 软件 QoS（SQM/CAKE）和软件 flow offload 已经从配置里拆掉，MT7981 的转发交给它自己的
+# PPE（硬件 NAT，kmod-mediatek_hnat）；限速也不再靠 CAKE，要不要整形见下面那段说明。
+# 驱动里 hook_toggle（硬件 NAT）和 qos_toggle（硬件 QoS）默认都是 0，真正的开关由
+# mtkhqos_util 的 /sbin/mtkhqos 在开机时按 /etc/config/mtkhqos 往 /sys/kernel/debug/hnat/*
+# 里写，所以「想改出厂默认」就是改这份随包配置 —— 和上面改 config_generate 同一种做法。
 #
-# 为什么用改文件而不是塞 uci-defaults：uci-defaults 每次刷机都会再跑一遍，会把用户
-# 自己调过的带宽又拍回默认值；改随包配置只影响镜像里的那份出厂默认，sysupgrade 会
-# 把它当 conffile 保留，用户改过一次就再也不被覆盖。
+# 为什么用改文件而不是塞 uci-defaults：uci-defaults 每次刷机都会再跑一遍，会把用户自己
+# 调过的值又拍回默认值；改随包配置只影响镜像里的那份出厂默认，sysupgrade 会把它当
+# conffile 保留，用户改过一次就再也不被覆盖。
+#
+# 上游这份文件写的是 `config 'global'` —— 老式语法，uci 把它看成「类型为 global 的匿名段」
+# （uci show 里是 mtkhqos.@global[0]，真名是一串哈希），而 /sbin/mtkhqos 取值按**名字**查
+# （config_get hqos global hqos 0），于是永远查不到：option hqos、option schX_* 全部作废，
+# 各选项只能吃到脚本里的兜底默认（hnat=1、hqos=0），连 `uci set mtkhqos.global.hqos=1`
+# 都只会回一句 Invalid argument（真机 2026-12-05 实测）。所以这里只把段声明改成具名的
+# `config global 'global'`，一个值都不动，包自带的 hnat=1 / hqos=0 原样保留。
+#
+# 出厂为什么留 hqos=0：早先那次「默认打开硬件整形」的改写其实是空操作（原因如上），这次
+# 修好段名后重新判断一遍，结论还是不开 —— /sbin/mtkhqos 走 hqos=1 分支时会顺手
+# `echo 1 > /proc/sys/net/bridge/bridge-nf-call-iptables`（它要靠 iptables 打 mark 才能把帧
+# 分进 16 个 txq），对 br-lan 上挂着 eth0.1/eth0.2/ra0/rax0 的纯桥 AP 等于每帧桥接流量都
+# 要再进一遍 iptables；qdma_schX 还会拿 schX_bw 当上限压住端口带宽（单位 Kbps，填线速等于
+# 没限速）。硬件 NAT 是白捡的（PPE 代抄转发，桥接流量真的会进 PPE 绑定表），硬件整形是主动
+# 限速，AP 上一般不想要，所以保持关；要整形的人按 README 里那两行 uci 打开就行。
 hqos_cfg=package/mtk/applications/mtkhqos_util/files/mtkhqos.config
 if [ ! -f "$hqos_cfg" ]; then
-	# 包被上游挪走属于「知道就行」：固件照样能跑，只是调度器保持包自带的关（只有硬件
-	# NAT offload，没有硬件整形），跟拆掉 SQM 之前的纯转发形态一致
-	echo "::warning title=硬件 HQoS 未启用::找不到 $hqos_cfg，本次沿用包自带的 hqos=0" >&2
+	# 包被上游挪走属于「知道就行」：固件照样能跑，只是维持上游那个「option 读不到、
+	# 只有硬件 NAT」的形态
+	echo "::warning title=硬件 HQoS 段名未修正::找不到 $hqos_cfg，/sbin/mtkhqos 仍会忽略 option hqos/schX_*（只有硬件 NAT offload）" >&2
 else
-	# 校验只盯「行的形状」，不盯具体数值：值写成 0 还是 1、带宽是多少都照改。
-	# 一是本脚本可能被重复执行（手工重跑、CI 重跑同一步），认死 0 会让第二次执行
-	# 报「找不到预期的行」；二是万一哪天 fork 自己把默认值改了，我们的改写照样生效。
-	# 缩进必须是制表符、选项名和行尾必须原样，这才是上游真的改写法时会踩到的红线。
-	for pat in '^	option hqos [0-9]+$' '^	option sch0_enable [0-9]+$' '^	option sch1_enable [0-9]+$' '^	option sch[01]_bw [0-9]+$'; do
-		# 文件在、预期的行却不在，说明上游改了写法。宁可报错，也别静默留下一份
-		# 「以为开了整形其实没开」的固件（和 CONFIG_CHECK 用 strict 同一个取向）。
-		grep -qE "$pat" "$hqos_cfg" || {
-			echo "::error title=硬件 HQoS 默认值改写失败::$hqos_cfg 里找不到预期的 $pat，上游写法可能变了，请同步更新 scripts/immortalwrt.sh" >&2
+	# 校验只盯「行的形状」，不盯具体数值：已经改过（脚本手工重跑、CI 复用工作区）就什么
+	# 都不做；新形状老形状都没有，说明上游又改了写法。宁可报错，也别静默留下一份
+	# 「以为开了整形其实没开」的固件（和 CONFIG_CHECK 用 strict 同一个取向）。
+	grep -qE "^config global 'global'$" "$hqos_cfg" || {
+		grep -qE "^config 'global'$" "$hqos_cfg" || {
+			echo "::error title=硬件 HQoS 段名未修正::$hqos_cfg 里找不到预期的 config 'global'，上游写法可能变了，请同步更新 scripts/immortalwrt.sh" >&2
 			exit 1
 		}
-	done
-	# hqos=1 让 /sbin/mtkhqos 走「hnat 与 hqos 都开」那条分支（qos_toggle=1）；
-	# schX_enable 必须一起打开，否则脚本会往 qdma_schX 写 "0 wrr 带宽"，调度器
-	# 仍然等于没开。带宽 940000 Kbps = 940 Mbit/s：千兆口按惯例压到线速以下留
-	# 6% 余量，调度器才真的能排住队（填成线速等于没有限速）。2.5G 口的板子要调大，
-	# 例如 2350000；下面 sed 不管文件里原来是多少，一律改成这个出厂值。
-	# schX_mode 保持 0=WRR（1 是严格优先级）；16 个 txq 的 minrate/maxrate/weight
-	# 是 MTK 给的出厂比例，没动 —— 要按业务重排队列权重时再改这里。
-	sed -i -E \
-		-e 's/^	option hqos [0-9]+$/	option hqos 1/' \
-		-e 's/^	option sch0_enable [0-9]+$/	option sch0_enable 1/' \
-		-e 's/^	option sch1_enable [0-9]+$/	option sch1_enable 1/' \
-		-e 's/^	option sch([01])_bw [0-9]+$/	option sch\1_bw 940000/' \
-		"$hqos_cfg"
+		sed -i "s/^config 'global'$/config global 'global'/" "$hqos_cfg"
+		grep -qE "^config global 'global'$" "$hqos_cfg" || {
+			echo "::error title=硬件 HQoS 段名未修正::$hqos_cfg 改写后仍然读不到具名段" >&2
+			exit 1
+		}
+	}
 fi
 
 # sqm-scripts 的 /etc/config/sqm 会被 sysupgrade 当成旧包的 conffile 保留下来，插件
@@ -191,6 +195,33 @@ rm -f /etc/config/sqm
 [ ! -e /etc/config/sqm ]
 DSC
 chmod 755 "$hostdir/99_drop_sqm_config"
+
+# Turbo ACC（luci-app-turboacc-mtk，LuCI 里的「网络加速」）同样拆掉了，它留在 /etc 的三处
+# 残渣也会被 sysupgrade 当 conffile 保留：自己的 /etc/config/turboacc、它的 init 替我们写进
+# firewall defaults 段的 fullcone、以及 ucitrack 里那条「改 firewall 就顺带重启 turboacc」。
+# mtkhqos 的段名迁移也放这个脚本里：构建期改的是镜像里那份出厂默认，但老设备保留配置升级时
+# 拿到的是自己那份匿名段配置，只认得 @global[0] 这种按类型的写法，只能开机时改名。
+cat > "$hostdir/99_drop_turboacc_config" <<'DTC'
+#!/bin/sh
+# 由 scripts/immortalwrt.sh 注入：清掉 Turbo ACC 拆包后的残留配置，并把 mtkhqos 的匿名段
+# 改名成 global —— /sbin/mtkhqos 是按名字取值的，不改名 option hqos/schX_* 永远读不到。
+rm -f /etc/config/turboacc
+[ ! -e /etc/config/turboacc ] || exit 1
+
+# 选项本来就不存在时 uci delete 会报错，这里忽略掉（下面靠读回判断结果，不靠它的返回码）。
+uci -q delete firewall.@defaults[0].fullcone || true
+uci -q delete ucitrack.@turboacc[-1] || true
+uci commit firewall
+uci commit ucitrack
+
+if [ -f /etc/config/mtkhqos ] && [ -z "$(uci -q get mtkhqos.global)" ]; then
+	uci -q rename "mtkhqos.@global[0]=global" && uci commit mtkhqos
+fi
+
+# 全部确认干净才返回 0，本脚本才会被 uci-defaults 删掉；否则下次开机再试一遍。
+[ ! -f /etc/config/mtkhqos ] || [ -n "$(uci -q get mtkhqos.global)" ]
+DTC
+chmod 755 "$hostdir/99_drop_turboacc_config"
 
 # Web 登录页高仿华为企业路由（AR / AirEngine 系列）的管理界面。主题没编进固件时
 # 这个脚本自己会跳过，所以两条工作流都能直接调；细节和取舍见它开头的注释。
