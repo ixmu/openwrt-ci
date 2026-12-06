@@ -16,11 +16,12 @@ on:
       - .github/workflows/Immortalwrt-MT7981-6.6.yml
       - configs/mt7981-6.6.config
       - scripts/immortalwrt.sh
-      # argon 登录页补丁（华为风格登录页美化）目前无人调用：`16346b2` 起 diy 脚本被精简，
-      # 只剩主机名注入。这两个文件先留在仓库里以备恢复，仍列进 paths 是为了将来接回去之后
-      # 改样式能自动触发构建；确认长期不用就连同这两行一起删掉。
-      - scripts/argon-huawei-login.sh
-      - scripts/argon-huawei-login.css
+      # scripts/argon-huawei-login.{sh,css} 不列进来：本机型不注入它（`16346b2` 精简 diy 脚本
+      # 时去掉了调用，现在只有 scripts/libwrt.sh 用它，而 LiBwrt 那条工作流没有 push 触发）。
+      # 改一个不影响本机型镜像的样式文件要烧掉一次数小时构建，不值。哪天把注入接回
+      # scripts/immortalwrt.sh，把下面两条一起加回来：
+      #   - scripts/argon-huawei-login.sh
+      #   - scripts/argon-huawei-login.css
       # scripts/prune-release-assets.sh 故意不列在这里：它只影响发版最后一步的清理，
       # 不影响镜像内容，改了它不值得重新编译；下次构建（不论什么理由触发）自然会用到最新版
   schedule:
@@ -43,7 +44,10 @@ env:
   CACHE_TOOLCHAIN: true
   UPLOAD_BIN_DIR: false
   FIRMWARE_RELEASE: true
-  FIRMWARE_TAG: Immortalwrt-MT7981-5.4
+  # Release tag 与工作流同名。曾用名 Immortalwrt-MT7981-5.4（起名的时候源码还在 5.4 内核，
+  # 内核升到 6.6 后一直没改）；改名后发版落到新 tag，旧 tag 的 Release 停在原地不再更新，
+  # 详见 README 的「历史沿革」。
+  FIRMWARE_TAG: Immortalwrt-MT7981-6.6
   # 配置校验：make defconfig 后逐项核对 CONFIG_FILE 里请求的 =y/=m 是否真的编进了固件
   # strict=立即失败（默认）  warn=只在 Job Summary 里报告  off=跳过
   CONFIG_CHECK: strict
@@ -332,7 +336,12 @@ jobs:
         fi
 
         # 镜像清单：bin/targets/<target>/<subtarget> 下每个机型一份 .manifest，
-        # 行格式固定是 "<包名> - <版本>"，任意一份命中就算通过（多 profile 不必每份都装）
+        # 行格式固定是 "<包名> - <版本>"，任意一份命中就算通过（多 profile 不必每份都装）。
+        # 格式拿两份官方样本核对过，换源码分支（ipk↔apk）也不用改解析：
+        #   24.10.2/targets/mediatek/filogic 的 .manifest 共 182 行，全是这种写法；
+        #   apk 时代的 25.12.6 同目录样本同样是 `包名 - 版本`（kernel 行形如
+        #   `kernel - 6.12.112~<hash>-r1`），不是设备上 /lib/apk/db/installed 那种空格字段。
+        # 所以 -F ' - ' 取到的 $1 确定是包名。
         mapfile -t manifests < <(find . -maxdepth 1 -type f -name '*.manifest' | LC_ALL=C sort)
         if [ "${#manifests[@]}" -eq 0 ]; then
           echo "::error title=缺少软件包清单::$PWD 下没有 .manifest，无法校验固件内容"

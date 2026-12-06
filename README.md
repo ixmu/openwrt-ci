@@ -155,7 +155,8 @@ uci-defaults 文件被留下，下次开机再试。
   引用，但会影响所有走同一 dtsi 的机型，目前先靠主机名脚本的取值顺序绕开。
 - 主机名后缀依赖 `Factory@0x24` 里的 MAC 与实际接线一致；换过 WAN 口或改过 `@device.macaddr`
   的设备，后缀可能对不上铭牌。
-- `scripts/argon-huawei-login.{sh,css}`（登录页华为风格美化）目前无人调用，见[历史沿革](#历史沿革-)。
+- 固件里装了 `luci-theme-argon`，但华为风格登录页补丁 `scripts/argon-huawei-login.sh` 在本机型没有
+  被调用，登录页是 argon 原版外观，见[历史沿革](#历史沿革-)。
 
 ## CI 构建说明 [![](https://img.shields.io/badge/-工作流参数-FFFFFF.svg)](#ci-构建说明-)
 
@@ -163,7 +164,7 @@ uci-defaults 文件被留下，下次开机再试。
 
 | 工作流 | 触发 | 源码 / 分支 | 配置文件 | 定制脚本 | Release Tag |
 | :-- | :-- | :-- | :-- | :-- | :-- |
-| `Immortalwrt-MT7981-6.6.yml` | 每天 03:00（Asia/Shanghai）、push、手动 | `ixmu/immortalwrt-24.10` @ `main` | `configs/mt7981-6.6.config` | `scripts/immortalwrt.sh` | `Immortalwrt-MT7981-5.4`（名字沿用旧内核，实际是 6.6，见[历史沿革](#历史沿革-)） |
+| `Immortalwrt-MT7981-6.6.yml` | 每天 03:00（Asia/Shanghai）、push、手动 | `ixmu/immortalwrt-24.10` @ `main` | `configs/mt7981-6.6.config` | `scripts/immortalwrt.sh` | `Immortalwrt-MT7981-6.6`（与工作流同名；曾用名 `Immortalwrt-MT7981-5.4`，见[历史沿革](#历史沿革-)） |
 | `LiBwrt-IPQ60XX-6.12.yml` | 每天 03:00（Asia/Shanghai）、手动 | `LiBwrt/openwrt-6.x` @ `25.12-nss` | `configs/ipq60xx-6.12.config` | `scripts/libwrt.sh` | `LiBwrt-IPQ60XX-6.12` |
 
 两条工作流都带一个 `repo_branch` 输入：在 **Run workflow** 里填分支名就能临时换源码分支验证，
@@ -207,12 +208,18 @@ uci-defaults 文件被留下，下次开机再试。
   切换源码分支后不用改工作流）。run 页面的 **Job Summary** 依次列出：产物清单（文件名 + 大小）、
   配置改值/未生效明细、固件包校验结果。
 - MT7981 的 push 触发带 `paths` 过滤：只有工作流、`configs/mt7981-6.6.config`、`scripts/immortalwrt.sh`
-  变动才会重新编译，改文档不会白烧一次构建。argon 那两个文件目前仍列在里面，
-  确认长期不用就连同那两行一起删。
+  变动才会重新编译，改文档不会白烧一次构建。`scripts/argon-huawei-login.{sh,css}` 已从这里摘掉
+  （本机型不注入，改样式不该触发整机重编），接回注入时要一并加回。
   `scripts/prune-release-assets.sh` 故意不列：它只影响发版最后一步的清理，不影响镜像内容。
 - 机型靠 config 里的 `CONFIG_TARGET_BOARD` / `CONFIG_TARGET_SUBTARGET` 两行识别（工作流用它们拼缓存 key
   和产物目录名）。**完整 dump 常常自带这两行**，再在文件头补一份就会出现重复；工作流只取第一条。缺这两行时
   构建会直接失败并提示。
+- 选哪两个 profile 是由 `CONFIG_TARGET_MULTI_PROFILE=y` 加两行
+  `CONFIG_TARGET_DEVICE_mediatek_filogic_DEVICE_honor_fur-602{,-expand}=y` 决定的。完整 dump 里还有一整块
+  旧式单 profile 符号的镜像 `# CONFIG_TARGET_mediatek_filogic_DEVICE_<机型> is not set`（每台机器都有一条，
+  在 `MULTI_PROFILE=y` 下全是死符号，也不参与配置校验）。本机型的两条已从 dump 里删掉，这样按机型名搜
+  config 时先命中的是真正的 `=y` 行而不是「is not set」；下次重跑 `make defconfig` 它们会被补回来，
+  属于正常现象，不在意搜索观感就随它去。
 - `ncipollo/release-action` 的 `replacesArtifacts` 默认 `true`：同 tag 反复发版时同名资产会被替换。
   但 `removeArtifacts` 默认 `false`，**本次没再产出的资产会永远留在同一个 Release 里**（换过机型留下的
   `360-t7` 之类就是这么堆出来的），所以最后一步用 `scripts/prune-release-assets.sh` 拿本次固件目录当清单，
@@ -237,9 +244,14 @@ uci-defaults 文件被留下，下次开机再试。
   `git show 16346b2^:scripts/immortalwrt.sh`（658 行，含 owut `sysupgrade.conf`、`99_clear_ula_prefix`、
   `99_drop_sqm_config`、`99_drop_turboacc_config`、`99_net_ap_mode` 和 argon 登录页调用）。
   那些块都带真机实测过的注释，直接粘回来仍能用，但要重新过一遍编译和刷机验证。
-- **`FIRMWARE_TAG` 还叫 `Immortalwrt-MT7981-5.4`**，而内核早就升到 6.6。故意没改名：tag 一改，
-  Release 页会另起一个，旧 asset 不会自动搬走，下载链接也得跟着全部重指。想统一就把
-  `.github/workflows/Immortalwrt-MT7981-6.6.yml` 的 `FIRMWARE_TAG` 和本页的下载链接一起改掉。
+  argon 登录页补丁这次还顺手从 MT7981 工作流的 `on.push.paths` 里摘了出去（脚本和 css 都还在仓库里，
+  `scripts/libwrt.sh` 那条链路照常调用它们）——本机型不注入的文件不该触发整机重编。
+- **Release tag 已从 `Immortalwrt-MT7981-5.4` 改名为 `Immortalwrt-MT7981-6.6`**。老名字诞生于源码还在
+  5.4 内核的时期，内核升到 6.6 后一直没改，名不符实。改名的代价说清楚：发版落到新 tag 页，
+  `Immortalwrt-MT7981-5.4` 上已有的历史 asset 不会自动搬走，也不再被这条工作流更新
+  （`Prune Stale Release Assets` 只清同一个 tag 上的残留），本页的下载链接在改名后**第一次成功构建之前**
+  会指向一个还不存在的 tag。确认不需要那段历史后，可以在
+  [Releases](https://github.com/ixmu/openwrt-ci/releases) 上手动删掉旧 tag 的 Release。
 - `scripts/ap-lag-probe.sh` 是当时排查「下挂设备连内网其它机器掉线」留下的只读取证脚本
   （七个物理口 MIB 增量、PPE 表项、无线 assoc/deauth 计数、ping 网关，十几秒跑完）。
   现在没有东西调用它，还能手工用：
@@ -251,7 +263,7 @@ uci-defaults 文件被留下，下次开机再试。
 
 | 平台+设备名称 | 固件编译状态 | 配置文件 | 固件下载 |
 | :-------------: | :-------------: | :-------------: | :-------------: |
-| [![](https://img.shields.io/badge/Immortalwrt-MT7981-32C955.svg?logo=openwrt)](https://github.com/ixmu/openwrt-ci/blob/main/.github/workflows/Immortalwrt-MT7981-6.6.yml) | [![Immortalwrt-MT7981-6.6](https://github.com/ixmu/openwrt-ci/actions/workflows/Immortalwrt-MT7981-6.6.yml/badge.svg)](https://github.com/ixmu/openwrt-ci/actions/workflows/Immortalwrt-MT7981-6.6.yml) | [![](https://img.shields.io/badge/编译-配置-orange.svg?logo=apache-spark)](https://github.com/ixmu/openwrt-ci/blob/main/configs/mt7981-6.6.config) | [![](https://img.shields.io/badge/下载-链接-blueviolet.svg?logo=hack-the-box)](https://github.com/ixmu/openwrt-ci/releases/tag/Immortalwrt-MT7981-5.4) |
+| [![](https://img.shields.io/badge/Immortalwrt-MT7981-32C955.svg?logo=openwrt)](https://github.com/ixmu/openwrt-ci/blob/main/.github/workflows/Immortalwrt-MT7981-6.6.yml) | [![Immortalwrt-MT7981-6.6](https://github.com/ixmu/openwrt-ci/actions/workflows/Immortalwrt-MT7981-6.6.yml/badge.svg)](https://github.com/ixmu/openwrt-ci/actions/workflows/Immortalwrt-MT7981-6.6.yml) | [![](https://img.shields.io/badge/编译-配置-orange.svg?logo=apache-spark)](https://github.com/ixmu/openwrt-ci/blob/main/configs/mt7981-6.6.config) | [![](https://img.shields.io/badge/下载-链接-blueviolet.svg?logo=hack-the-box)](https://github.com/ixmu/openwrt-ci/releases/tag/Immortalwrt-MT7981-6.6) |
 | [![](https://img.shields.io/badge/Libwrt-IPQ6000-32C955.svg?logo=openwrt)](https://github.com/ixmu/openwrt-ci/blob/main/.github/workflows/LiBwrt-IPQ60XX-6.12.yml) | [![LiBwrt-IPQ60XX-6.12](https://github.com/ixmu/openwrt-ci/actions/workflows/LiBwrt-IPQ60XX-6.12.yml/badge.svg)](https://github.com/ixmu/openwrt-ci/actions/workflows/LiBwrt-IPQ60XX-6.12.yml) | [![](https://img.shields.io/badge/编译-配置-orange.svg?logo=apache-spark)](https://github.com/ixmu/openwrt-ci/blob/main/configs/ipq60xx-6.12.config) | [![](https://img.shields.io/badge/下载-链接-blueviolet.svg?logo=hack-the-box)](https://github.com/ixmu/openwrt-ci/releases/tag/LiBwrt-IPQ60XX-6.12) |
 
 ## 定制固件 [![](https://img.shields.io/badge/-项目基本编译教程-FFFFFF.svg)](#定制固件-)

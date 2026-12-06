@@ -22,10 +22,12 @@
 # 因此模板文件按「存在哪个就补哪个」处理，两个都在就两个都补（运行时用哪套取决于
 # LuCI 版本，补全才不会因为走了另一套而漏掉样式）。
 #
-# 调用方：Immortalwrt-MT7981-5.4（21.02 feeds 的 argon 2.3.1，走 .htm）与
-# LiBwrt-IPQ60XX-6.12（scripts/libwrt.sh 浅克隆的 argon master，走 .ut）两条工作流都
-# 调用本脚本，两边都用 .config 里的 CONFIG_PACKAGE_luci-theme-argon 当开关，没装主题就
-# 整个空操作，所以「装了 argon 就有同一套华为风登录页」这条对两条固件都成立。
+# 调用方：现在只有 LiBwrt-IPQ60XX-6.12（scripts/libwrt.sh 浅克隆的 argon master，走 .ut）。
+# ImmortalWrt 24.10 这一支以前也调（当时是 21.02 feeds 的 argon 2.3.1，走 .htm），`16346b2`
+# 精简 diy 脚本时去掉了调用，于是 MT7981 固件里装着的 argon 主题回到原版登录页外观。
+# 要接回来：在 scripts/immortalwrt.sh 里加一行调用，并把本脚本和同名 css 加回那条工作流的
+# on.push.paths。两边都用 .config 里的 CONFIG_PACKAGE_luci-theme-argon 当开关，没装主题就
+# 整个空操作，所以「装了 argon 就有同一套华为风登录页」这条对调用它的固件都成立。
 set -euo pipefail
 
 # ---------------------------------------------------------------- 前置检查 ---
