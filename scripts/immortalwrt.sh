@@ -24,11 +24,14 @@ fi
 # （真机 u-boot-env: ethaddr=2a:36:af:60:48:a9，本地管理位为 1），内核因此拿不到出厂
 # MAC，只好给交换机 CPU 口 eth0 再摇一个（dmesg: generated random MAC address
 # c6:ad:6a:b0:17:84）—— eth0 的 MAC 每次开机都不同。上一版按「物理 LAN 口」取的就是
-# 它，结果后缀跟着每次重启一起变（真机一度叫 Air-1784）。而 board.d/02_network 的
-# mediatek_setup_macs() 是从 Factory 分区读出厂 MAC、再用
-# ucidef_set_interface_macaddr 写死进 network.@device[N].macaddr 的（真机 fur-602:
-# eth0.1 = Factory@0x2a = 08:84:fb:0e:2a:a3，eth0.2 = Factory@0x24 = 08:84:fb:0e:2a:a4），
-# 所以 VLAN 口的 MAC 既稳定又每台独有；取 WAN 侧顺带就绕开了随机 MAC 这个坑。
+# 它，结果后缀跟着每次重启一起变（真机一度叫 Air-1784）。稳定的那颗在 Factory 分区里：
+# WAN 侧 Factory@0x24 = 08:84:fb:0e:2a:a4（本例后缀 2AA4）、LAN 侧 Factory@0x2a =
+# 08:84:fb:0e:2a:a3，都是烧死的、每台独有；取 WAN 侧顺带就绕开了随机 MAC 这个坑。
+# 注意 board.d/02_network 的 mediatek_setup_macs() 里【没有】fur-602 分支，DTS 的交换
+# 端口也没写 MAC 的 nvmem cell（整机只有 label-mac-device = &gmac0），所以这台机器首次
+# 开机时 network.@device 里根本没有 macaddr 可抄：下面取值顺序的第 1、2 级必然落空，
+# 实际生效的是第 3 级 mtd_get_mac_binary Factory 0x24。前两级是留给 DTS 哪天补上
+# nvmem cell、或用户自己给 wan 段写了 macaddr 的情况，别当成 fur-602 的正常路径。
 #
 # MAC 只能等设备第一次开机时算，不能编译进镜像，所以这里塞一个 /etc/uci-defaults
 # 脚本：/etc/init.d/boot 先跑 config_generate（board.d 就是在这儿写 /etc/config/network），

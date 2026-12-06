@@ -442,8 +442,8 @@ jobs:
           - ⚽ 固件源码: ${{ env.REPO_URL }}
           - 💝 源码分支: ${{ env.REPO_BRANCH }}
           - 🔑 默认密码: password
-          - 🏷️ 默认主机名: `Air-<MAC 后 4 位>`（取 **WAN 侧** 那颗出厂 MAC（fur-602 是 Factory@0x24，即 `eth0.2` 上的 `macaddr`）；这块板的 `eth0` 每次开机都会被内核摇一个随机 MAC，取 LAN 口那侧后缀会跟着重启变，细节见 README。首次开机生成且仅生效一次，之后自行改名不会被覆盖；上一批镜像的 `AP-<同一后缀>` 会在刷机后自动改名）
-          - 🌐 默认网络形态: **普通路由器**（没有做纯 AP 化）。按 `board.d/02_network` 的出厂划分：`wan = eth0.2`（WAN 口）、`lan = br-lan`（`eth0.1` + `lan1/lan2/lan3`），`lan` 静态 `192.168.1.1`、DHCP/DNS 照常开启，刷机后直接访问 http://192.168.1.1
+          - 🏷️ 默认主机名: `Air-<MAC 后 4 位>`（后缀取 **WAN 侧** 那颗出厂 MAC：fur-602 是 `Factory` 分区 @0x24 的 `08:84:fb:0e:2a:a4`，即 `Air-2AA4`，与机身铭牌一致。首次开机由 uci-defaults 现场 `mtd_get_mac_binary` 读出来，不写死在镜像里；不能取物理 LAN 口那颗 —— 这块板 u-boot 环境里的 `ethaddr` 是它自己摇出来的（本地管理位为 1），内核因此每次开机给交换机 CPU 口再摇一个随机 MAC，后缀会跟着重启一起变。细节见 README。仅首次开机生效一次，之后自行改名不会被覆盖；上一批镜像的 `AP-<同一后缀>` 会在刷机后自动改名）
+          - 🌐 默认网络形态: **普通路由器**（没有做纯 AP 化）。按 `board.d/02_network` 的出厂划分 `ucidef_set_interfaces_lan_wan "lan1 lan2 lan3" wan`：`wan` 是 DSA 逻辑口（`&switch` 的 `port@0`）、`lan` 是 `br-lan`（成员 `lan1 lan2 lan3`，分别是 `port@3`/`port@2`/`port@1`），`lan` 静态 `192.168.1.1`、DHCP/DNS 照常开启，刷机后直接访问 http://192.168.1.1。注意 24.10 走内核 DSA，口名与 hanwckf 那套 5.4 老固件（swconfig + CPU 口上的 VLAN 子接口）完全不同，老脚本要改
           - 📦 两种 Flash 布局同时出镜像，对应 bl-mt798x U-Boot 环境变量 `mtd_layout_label` 的两个取值：
             - `default` → profile `honor_fur-602`：`ubi` 分区 @0x580000，64 MiB（`IMAGE_SIZE := 65536k`）
             - `expand(114m)` → profile `honor_fur-602-expand`：`ubi` 分区同起点，扩到 114 MiB（`IMAGE_SIZE := 116736k`）。习惯说的「144M 大分区」实际可用就是这 114 MiB —— 同一颗 128 MiB 颗粒，末尾 `Tracebak`/`foxfs` 与 NMBM 预留占掉了剩下的空间
