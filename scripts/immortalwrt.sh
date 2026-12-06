@@ -210,13 +210,3 @@ echo "$name" >/proc/sys/kernel/hostname 2>/dev/null || true
 exit 0
 HUD
 chmod 755 "$hostdir/99_device_hostname"
-
-# Argon 主题的登录页清理：不显示 logo、主机名和底部那块「Powered by LuCI / ArgonTheme /
-# 发行版版本」。它改的是 luci feed 里的主题目录（./scripts/feeds install 已经跑过，软链
-# package/feeds/luci/luci-theme-argon 在的），和上面那份 uci-defaults 互不相干，放最后。
-# 开关在脚本自己手里：.config 里没有 CONFIG_PACKAGE_luci-theme-argon=y 就整个空操作；
-# configs/mt7981-6.6.config 是 =y，所以每次构建都会动手。24.10 这一支的 argon 是 ucode
-# 移植版 2.4.3（没有 head.ut，整个 <head> 在 header_login.ut 里），走脚本里那条分支。
-# 没补上就 ::error 停建 —— 宁可构建红，也别让「登录页不暴露主机名和版本号」悄悄失效。
-script_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
-"$script_dir/argon-login-clean.sh"

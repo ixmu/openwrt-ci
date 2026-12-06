@@ -16,11 +16,6 @@ on:
       - .github/workflows/Immortalwrt-MT7981-6.6.yml
       - configs/mt7981-6.6.config
       - scripts/immortalwrt.sh
-      - scripts/argon-login-clean.sh
-      - scripts/argon-login-clean.css
-      # argon-login-clean.{sh,css} 必须列：它是 immortalwrt.sh 调出去的第二只手，改 CSS
-      # 就能改登录页外观，但 immortalwrt.sh 自己一个字都不用动。不列的话改完样式发出去
-      # 的固件还是旧外观。
       # scripts/prune-release-assets.sh 故意不列在这里：它只影响发版最后一步的清理，
       # 不影响镜像内容，改了它不值得重新编译；下次构建（不论什么理由触发）自然会用到最新版
   schedule:

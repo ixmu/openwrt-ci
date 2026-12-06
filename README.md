@@ -21,9 +21,8 @@
 - 固件默认管理地址：`192.168.1.1`，默认用户：`root`，默认密码：`password`。
   MT7981 这一支自本版起是**普通路由器形态**（未做纯 AP 化），刷机后直接访问 `http://192.168.1.1` 即可。
 - 默认主机名：`AirE-<MAC 后 4 位>`，原因和取值顺序见 [HONOR FUR-602 → 默认主机名](#默认主机名-aire-mac-后-4-位)。
-- 登录页外观：固件装了 `luci-theme-argon`，登录页不显示 logo、主机名和底部的版本信息，浏览器标签页
-  的标题固定成 `Enterprise-level network equipment`（不再带主机名和「LuCI」），见
-  [CI 构建说明 → 固定行为](#固定行为)。
+- Web 界面主题：`luci-theme-argon`，用上游原版外观（登录页不做定制，logo、主机名和底部版本信息照常显示，
+  标签页标题也带主机名）。定制过的两版都已撤下，见 [历史沿革](#历史沿革-)。
 - 固件源码：
   - [ixmu/immortalwrt](https://github.com/ixmu/immortalwrt) @ `openwrt-24.10` —— MT7981 / FUR-602
     （内核 6.6，无线走主线 mt76。它就是 immortalwrt/immortalwrt 的 fork，追上游用 rebase，
@@ -193,10 +192,6 @@ cd tests/fur602
   引用，但会影响所有走同一 dtsi 的机型，目前先靠主机名脚本的取值顺序绕开。
 - 主机名后缀依赖 `Factory@0x24` 里的 MAC 与实际接线一致；换过 WAN 口或改过 `@device.macaddr`
   的设备，后缀可能对不上铭牌。
-- argon 登录页的清理范围见 [CI 构建说明 → 固定行为](#固定行为)。有两处是它故意保不住的：
-  **后台管理页**的浏览器标题照旧带主机名（多台设备一起管时要靠它认机器，脚本走的是模板分支而不是
-  硬改整行，所以后台输出一字节都没变）；PWA 的 `apple-mobile-web-app-title` 之类 meta 一旦上游改了
-  写法就只 `::warning` 提醒、不停建 —— 那个只有把网页加到手机桌面时才看得见，不值得为它红一次。
 
 ## CI 构建说明 [![](https://img.shields.io/badge/-工作流参数-FFFFFF.svg)](#ci-构建说明-)
 
@@ -247,31 +242,9 @@ cd tests/fur602
 - `Organize Files` 会校验 `sha256sums`、软件包目录和镜像是否真的存在（`ipk`/`apk` 两种后缀都收，
   切换源码分支后不用改工作流）。run 页面的 **Job Summary** 依次列出：产物清单（文件名 + 大小）、
   配置改值/未生效明细、固件包校验结果。
-- MT7981 的 push 触发带 `paths` 过滤：只有工作流、`configs/mt7981-6.6.config`、`scripts/immortalwrt.sh`、
-  `scripts/argon-login-clean.{sh,css}` 变动才会重新编译，改文档不会白烧一次构建。argon 那两个文件要列是
-  因为 `immortalwrt.sh` 只是调用它们：只改 CSS 就能改登录页外观，`immortalwrt.sh` 自己一个字都不用动。
+- MT7981 的 push 触发带 `paths` 过滤：只有工作流本身、`configs/mt7981-6.6.config`、
+  `scripts/immortalwrt.sh` 变动才会重新编译，改文档不会白烧一次构建。
   `scripts/prune-release-assets.sh` 故意不列：它只影响发版最后一步的清理，不影响镜像内容。
-- **装了 argon 主题就把登录页清理一遍**（两条工作流都做：`immortalwrt.sh` 和 `libwrt.sh` 末尾各调一次
-  `scripts/argon-login-clean.sh`，外观全在 `scripts/argon-login-clean.css` 里）。效果是登录页不显示
-  argon 自带的 logo（`img.icon`）、主机名（`span.brand-text`）和底部整块页脚（`Powered by LuCI` /
-  `ArgonTheme vX` / 发行版名 + 版本号），浏览器标签页的标题固定成 `Enterprise-level network equipment`。
-  外观上表单、二次认证、错误提示这些 DOM 一个都没动，只在模板的 `</head>` 前插一行 `<link>`；标题只动
-  `<title>` 那一行文本。登录功能不受上游改布局的影响。要点：
-  - 开关是 `.config` 里的 `CONFIG_PACKAGE_luci-theme-argon`，主题没编进固件就整个空操作；
-  - 两个大版本的模板布局不同，脚本里分两条分支：3.x（LiBwrt 浅克隆的 master）共用 `<head>` 在
-    `head.ut`，注入的 `<link>` 包在 `{% if (is_login): %}` 里，后台一帧都不动；24.10 的 ucode 移植版
-    （2.4.3，MT7981 用的就是它）没有 `head.ut`，整个 `<head>` 在登录页专用的 `header_login.ut` 里，不用加判断；
-  - 标题的固定文案就是脚本开头那行 `login_title`（不许含单引号、尖括号和 `&`，否则拼出来的模板要么语法
-    坏掉要么是坏 HTML）。2.4.3 那份模板只给登录页用，`<title>` 整行换掉，PWA 的
-    `apple-mobile-web-app-title` / `application-name` 两条 meta 一起换；3.x 的 `<title>` 在后台共用的
-    `head_meta.ut` 里，改成 `{% if (login_title): %}` 分支 —— `else` 那一支是从文件里现读出来逐字回填的
-    原行，所以后台标题（照旧带主机名，多台设备一起管时要靠它认机器）一个字节都不变；另外给 `head.ut`
-    调用 `head_meta` 的那行补一个 `login_title` 参数、并把登录页的 `hostname` 换成固定文案，参数表的其余
-    部分照抄，上游添了新参数也不会被这次改动弄丢。锚点形状不认识就停建，不硬猜；
-  - `<link>` 插在主题自带样式表和 argon 内联的深色 CSS 之后，浅色/深色都压得住，CSS 里再各带一条
-    `!important` 兜底；URL 上的 `?v=` 取 CSS 内容的哈希，改一笔外观浏览器就立刻换新的；
-  - 一个模板都没补上就 `::error` 停建：宁可构建红，也别让「登录页不暴露主机名、上游版本号和 LuCI」
-    这条悄悄失效。
 - 机型靠 config 里的 `CONFIG_TARGET_BOARD` / `CONFIG_TARGET_SUBTARGET` 两行识别（工作流用它们拼缓存 key
   和产物目录名）。**完整 dump 常常自带这两行**，再在文件头补一份就会出现重复；工作流只取第一条。缺这两行时
   构建会直接失败并提示。
@@ -305,10 +278,13 @@ cd tests/fur602
   `git show 16346b2^:scripts/immortalwrt.sh`（658 行，含 owut `sysupgrade.conf`、`99_clear_ula_prefix`、
   `99_drop_sqm_config`、`99_drop_turboacc_config`、`99_net_ap_mode` 和 argon 登录页调用）。
   那些块都带真机实测过的注释，直接粘回来仍能用，但要重新过一遍编译和刷机验证。
-  其中的 argon 华为风格登录页补丁（`scripts/argon-huawei-login.sh` / `.css`）后来整个废弃：那套东西
-  连登录页布局一起改（左品牌栏右卡片、输入框换样式），上游 argon 一改布局就有风险，也没有非要不可的理由。
-  现在换成只藏不切的窄版：`scripts/argon-login-clean.{sh,css}` 只把 logo、主机名和底部版本页脚
-  `display:none` 掉、浏览器标题换成固定文案，其余一律用主题原版外观。想取回华为那套：`git show 92f2ac8:scripts/argon-huawei-login.sh`。
+  argon 登录页的定制前后有过两版，这一版起都不再打进固件：华为风格那版（`scripts/argon-huawei-login.sh`
+  / `.css`）连布局一起改（左品牌栏右卡片、输入框换样式），上游 argon 一改登录页就有风险；换成只藏不切的
+  窄版（`scripts/argon-login-clean.{sh,css}`：logo、主机名和底部版本页脚 `display:none`，浏览器标题换成
+  固定文案）之后仍然觉得不值当——为了少显示几行字去改上游模板的 `<head>` 与 `<title>`，主题一升级就得再
+  对一遍锚点。登录页回到 argon 原版外观：logo、主机名、`Powered by LuCI` + 版本号的页脚都会显示，
+  标签页标题也照旧是「主机名 - 登录 - LuCI」。想取回：
+  `git show 92f2ac8:scripts/argon-huawei-login.sh`（华为版）、`git show 09ccd00:scripts/argon-login-clean.sh`（窄版）。
 - **默认主机名前缀换成了 `AirE-`**（`AP-` → `Air-` → `AirE-`，第三代：`Air-` 是随华为界面那套定制一起
   取得的名，定制废弃后前缀也换个形状）。
   注入的 uci-defaults 认这三代自家形状：刷机或保配置升级时，空值/出厂名、`AP-<本机后缀>`、
