@@ -17,7 +17,7 @@ if [ ! -d package/base-files/files ]; then
 	exit 1
 fi
 
-# 默认主机名 = Air-<MAC 后 4 位>，MAC 取 **WAN 口** 那颗（AP 的机身铭牌、网管台账上
+# 默认主机名 = Air-<MAC 后 4 位>，MAC 取 **WAN 口** 那颗（设备的机身铭牌、网管台账上
 # 登记的都是 WAN 侧 MAC，且每台设备独有）。
 #
 # 为什么不用 LAN 口 MAC：mt7981 这块板的 u-boot 环境里 ethaddr 是它自己摇出来的
