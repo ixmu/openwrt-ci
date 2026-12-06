@@ -533,6 +533,11 @@ else
   # 解析收进 lib.sh 的 f602_wireless_aps（真机实测输出：radio0→phy0-ap0、radio1→phy1-ap0）。
   mapfile -t aps < <(printf '%s\n' "$aps_json" | f602_wireless_aps)
   note 'radio/AP 设备对' "$(printf '%s\n' "${aps[@]:-}" | tr '\t' ' ' | tr '\n' ' ' | cut -c1-140)"
+  # hostapd 的 20/40 MHz 共存保护是全局日志、不区分 phy，取一次给所有降级判据共用。
+  # 只喂 logread（设备端已在第 86 行收过），不为它多跑一条 ssh。
+  coex_line=$(printf '%s\n' "$logread_all" \
+    | grep -E '20/40 MHz operation not permitted|Fallback to [0-9]+ MHz' \
+    | tail -n 2 | sed 's/.*hostapd: //' | tr '\n' ' ' | tr -s ' ')
   band24=0; band5=0; chan_bad=''; ssid_list=''
   for row in "${aps[@]:-}"; do
     [ -n "$row" ] || continue
@@ -541,14 +546,66 @@ else
     # jq 过滤器用数组 + @tsv：本机 jq 不认 @"...\(...)" 这种字符串插值写法
     # （jq: unexpected INVALID_CHARACTER），@tsv 从 jq-1.5 起都有。
     info=$(devjson "ubus call iwinfo info {\\\"device\\\":\\\"$ifname\\\"}" \
-            '[(.ssid // "?"),(.mode // "?"),(.channel // 0),(.frequency // 0),(.hwmode // "?"),(.mac // "?")] | @tsv' 2>/dev/null)
+            '[(.ssid // "?"),(.mode // "?"),(.channel // 0),(.frequency // 0),(.hwmode // "?"),(.mac // "?"),(.htmode // "?")] | @tsv' 2>/dev/null)
     ssid=$(printf '%s' "$info" | cut -f1); mode=$(printf '%s' "$info" | cut -f2)
     chan=$(printf '%s' "$info" | cut -f3); freq=$(printf '%s' "$info" | cut -f4)
+    got_ht=$(printf '%s' "$info" | cut -f7)                    # iwinfo：空口实测带宽
+    want_ht=$(printf '%s' "$row"  | cut -f4)                   # netifd config：期望带宽
     ssid_list="$ssid_list $ifname=$ssid"
     case "$mode:$chan" in Master:0|Ap:0|':'*|'::'*) chan_bad="$chan_bad $ifname" ;; esac
     if [ "${freq:-0}" -ge 2400 ] && [ "${freq:-0}" -le 2500 ]; then band24=$((band24+1)); fi
     if [ "${freq:-0}" -ge 4900 ] && [ "${freq:-0}" -le 6000 ]; then band5=$((band5+1)); fi
-    note "AP $ifname" "ssid=$ssid mode=$mode ch=$chan freq=$freq"
+    note "AP $ifname" "ssid=$ssid mode=$mode ch=$chan freq=$freq ht=$got_ht"
+    # ---------------- 期望带宽 vs 实测带宽：40 MHz 被降级只出 INFO，永不 FAIL ----------------
+    # 2026-12-06 真机（家里在用的一台，WAN 侧临时开 ssh）取证：uci 里 radio0 htmode=HE40、
+    # hostapd conf 里 ht_capab=[HT40+]、`iw phy phy0 info` 的 HE Iftypes: AP 里带
+    # HE40/2.4GHz、`iw reg get` 的 CN 给 2400-2483 @ 40 —— 硬件与法规都点头；但每次 ACS
+    # 之后 hostapd 都稳定打两行「20/40 MHz operation not permitted on channel pri=1 sec=5
+    # based on overlapping BSSes」+「Fallback to 20 MHz」，于是 2.4G 实际以 HE20 上线。
+    # 同一时刻 5G 是货真价实的 HE160（客户端 1921.5 MBit/s 160MHz HE-MCS 9 HE-NSS 2）。
+    # 结论：这是 hostapd 自己的 20/40 BSS 共存保护，取决于周边 AP 密度（现场扫到 33 颗：
+    # ch1 上 17 颗、ch11 上 12 颗，最强邻居 -53 dBm；`iw dev phy0-ap0 survey dump` 实测
+    # 本信道 busy/active=44%，同期 5G 只有 3.7%），与本机型补丁无关，镜像不背这个锅。
+    # 所以：同宽 -> PASS，被降级 -> INFO（附降级原因与本信道拥挤度），拿不到 -> SKIP；
+    # 三条都不进 FAIL，`--expect` 的通过口径不被环境问题带偏。
+    want_w=$(printf '%s' "${want_ht:-}" | sed 's/[^0-9]//g')
+    got_w=$(printf '%s' "${got_ht:-}"   | sed 's/[^0-9]//g')
+    if [ -z "$want_w" ] || [ -z "$got_w" ] || [ "$got_ht" = '?' ]; then
+      skip "AP $ifname 实际带宽 vs 期望" "拿不到可比的一侧（netifd config htmode=[$want_ht] / iwinfo htmode=[$got_ht]）：这台 iwinfo 不报 htmode，或 netifd 的 JSON 形状变了。手工核对：uci get wireless.<radio>.htmode 与 ubus call iwinfo info 的 htmode 字段"
+    elif [ "$want_w" = "$got_w" ]; then
+      ok "AP $ifname 实际带宽 vs 期望" "空口实测 $got_ht，与配置的 $want_ht 同宽"
+    else
+      # survey 在 `iw dev <if> survey dump` 下（`iw phy X survey dump` 是用法错误，只打
+      # usage）。解析放在编译机侧：设备端只负责原文，BusyBox 上没有 awk 的坑要踩。
+      busy_pct=''; noise=''
+      if have iw; then
+        # 值一律从「冒号后面第一段」取，别数 $2：真机的 survey 键是多词的
+        # （\tchannel busy time:\t\t223966 ms），按默认 FS 切出来 $2 是 "busy"，
+        # +0 变成 0，busy 率就静默算没了（第一版就是这么栽的）。
+        busy_noise=$(devq "iw dev $ifname survey dump 2>/dev/null | sed -n '1,120p'" \
+          | awk -v want="${freq:-0}" '
+              function val(  t) { t = $0
+                                  sub(/^[ \t]+/, "", t); sub(/^[^:]+:[ \t]*/, "", t)
+                                  sub(/[ \t].*$/, "", t); return t }
+              function flush() { if (f == want && a > 0) printf "%d\t%d\t%s\n", f, int(b * 100 / a), n
+                                 f = 0; a = 0; b = 0; n = "" }
+              /^Survey data/ { flush() }
+              /frequency:/            { f = val() + 0 }
+              /noise:/                { n = val() }
+              /channel active time:/  { a = val() + 0 }
+              /channel busy time:/    { b = val() + 0 }
+              END { flush() }' | head -n1)
+        busy_pct=$(printf '%s' "$busy_noise" | cut -f2)
+        noise=$(printf '%s' "$busy_noise"   | cut -f3)
+      fi
+      # 数字放前面：详情串在两处都会被截断（终端列宽、20 的索引表），拥挤度才是结论
+      occ=''; [ -n "$busy_pct" ] && occ="本信道 busy=${busy_pct}%"
+      [ -n "$noise" ] && occ="$occ${occ:+、}noise=${noise} dBm"
+      [ -n "$occ" ] && occ="$occ，"
+      why="${occ}logread 里没有 20/40 那句：降级不是共存保护，查 iw reg get 的带宽上限与 iw phy info 的 HT40/HE40 能力位"
+      [ -n "$coex_line" ] && why="${occ}hostapd 自己给的原因：[$coex_line]（20/40 BSS 共存保护，全局日志不分 phy；邻居密度见 survey 的频点数）"
+      note "AP $ifname 实际带宽 vs 期望" "配置 $want_ht，空口实测 $got_ht —— 被降级。$why"
+    fi
   done
   [ "$band24" -ge 1 ] && ok '2.4 GHz AP 在广播' "找到 $band24 个" || bad '2.4 GHz AP 在广播' 'iwinfo 里没有 2400-2500 MHz 的 AP'
   [ "$band5"  -ge 1 ] && ok '5 GHz AP 在广播' "找到 $band5 个" || bad '5 GHz AP 在广播' 'iwinfo 里没有 4900-6000 MHz 的 AP（MT7976C 是 dbdc，两个频段都该有）'

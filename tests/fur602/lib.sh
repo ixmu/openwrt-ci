@@ -268,7 +268,14 @@ f602_save_host() { printf '%s\n' "$FUR602_HOST" > "$FUR602_STATE/host"; }
 # ------------------------------------------------------------------ 结果记账 ---
 F602_PASS_N=0; F602_FAIL_N=0; F602_NOTE_N=0; F602_SKIP_N=0
 F602_TSV="${FUR602_TSV:-$FUR602_OUT/checks.tsv}"
-_f602_rec() { printf '%s\t%s\t%s\t%s\n' "$(date -u +%FT%TZ)" "$1" "$2" "${3:-}" >> "$F602_TSV"; }
+# 详情/判据名里不许带换行：一条记录必须是 TSV 的一行。多行输出的 expect_eq（比如
+# f602_wireless_aps 的两行夹具）会把第二行「radio1\tphy1-ap0\t…」孤零零地写进去，
+# 那行没有 STATUS，按列统计的汇总就会漏计。终端上仍然按原样显示，只有落盘压平。
+_f602_rec() {
+  local _nm=${2//$'\r'/} _dt=${3:-}
+  _nm=${_nm//$'\n'/ }; _dt=${_dt//$'\r'/}; _dt=${_dt//$'\n'/ }
+  printf '%s\t%s\t%s\t%s\n' "$(date -u +%FT%TZ)" "$1" "$_nm" "$_dt" >> "$F602_TSV"
+}
 F602_SECTION=''
 section() { F602_SECTION=$1; printf '\n\033[1m== %s\033[0m\n' "$1"; }
 
@@ -348,23 +355,33 @@ f602_ubinfo_reserved() {   # stdin -> 被 NMBM/BMT 预留的物理擦块数（�
 # 24.10 的 netifd 把 AP 接口放在 radio.interfaces[]（每项带 ifname/config），
 # 老版本放在 radio.devices{}（以接口名为键）。只认 devices 形状的话，真机上 aps
 # 全空，「2.4/5 GHz AP 在广播」直接误判。两种形状都吃，顺带滤掉 sta 之类的非 AP。
-f602_wireless_aps() {   # stdin = ubus call network.wireless status  -> radio<TAB>ifname<TAB>up
+f602_wireless_aps() {   # stdin = ubus call network.wireless status
+                      # -> radio<TAB>ifname<TAB>up<TAB>radio.config 里的 htmode（期望带宽；取不到留空）
+                      # 第 4 列是给 10 的「实际带宽 vs 期望」判据用的：期望值在 radio 级
+                      # config 里（htmode 是 radio 选项，2026-12-06 真机 JSON 复核：
+                      # radio0.config.htmode = HE40，接口级 config 里没有它，别去接口级找），
+                      # iwinfo 报的是空口实测值，两个都对上才叫「按配置在跑」。
+                      # 2.4G 被共存保护降级时靠的正是这两者的差。接口级 config 只当兜底。
   jq -r '[ to_entries[] as $r
           | ( ( ($r.value.devices // {}) | to_entries[]?
                 | select((.value.ifname? // .key) | tostring | test("^[0-9]+$") | not)
                 | { radio: $r.key, ifname: (.value.ifname? // .key),
                     mode: (.value.config? // {} | .mode),
+                    htmode: ( (($r.value.config? // {}) | .htmode)
+                              // ((.value.config? // {}) | .htmode) ),
                     up: (.value.up // $r.value.up // false) } ),
               ( ($r.value.interfaces // [])[]?
                 | select(.ifname? != null)
                 | { radio: $r.key, ifname: .ifname,
                     mode: (.config? // {} | .mode),
+                    htmode: ( (($r.value.config? // {}) | .htmode)
+                              // ((.config? // {}) | .htmode) ),
                     up: ( $r.value.up // false ) } ) )
           ]
           | unique_by(.ifname)[]
           | select( ( (.mode // "ap") | tostring | ascii_downcase ) as $m
                     | (["ap","master",""] | index($m)) != null )
-          | "\(.radio)\t\(.ifname)\t\(.up)"' 2>/dev/null
+          | "\(.radio)\t\(.ifname)\t\(.up)\t\(.htmode // "")"' 2>/dev/null
 }
 
 # LuCI/uhttpd 首页的 <title> 就是「<主机名> - 状态 - LuCI」。刷机后拿不到 SSH 时，

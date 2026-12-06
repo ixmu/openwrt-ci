@@ -300,6 +300,34 @@ mtd0: 00100000 00020000 "BL2"'
   DT_SHOW="$DT_OFF_DEFAULT"; MTD_SHOW="$MTD_DEFAULT"; _f602_dtoff_reset
   eval "$_devq_saved"
 
+  # ---- f602_wireless_aps：两种 netifd 形状都要吃，第 4 列（config htmode）是新加的 ----
+  # 真机 24.10 走 interfaces[]；老 netifd 走 devices{}（以接口名为键）。10 的
+  # 「AP <if> 实际带宽 vs 期望」第 4 列取自这里，形状认错 → 整条判据静默 SKIP，
+  # 于是「2.4G 到底在跑 HE20 还是 HE40」这条真机最常问的问题就没了答案。
+  if command -v jq >/dev/null 2>&1; then
+    _aps_if='{"radio0":{"up":true,"config":{"htmode":"HE40"},"interfaces":[
+              {"section":"d_r0","ifname":"phy0-ap0","config":{"mode":"ap"}}]},
+             "radio1":{"up":true,"config":{"htmode":"HE160"},"interfaces":[
+              {"section":"d_r1","ifname":"phy1-ap0","config":{"mode":"ap"}}]}}'
+    expect_eq 'wireless_aps：interfaces 形状（真机 24.10）' \
+      "$(printf 'radio0\tphy0-ap0\ttrue\tHE40\nradio1\tphy1-ap0\ttrue\tHE160')" \
+      "$(printf '%s' "$_aps_if" | f602_wireless_aps)"
+    expect_eq 'wireless_aps：devices 形状（老 netifd，键即接口名）' \
+      "$(printf 'radio0\twlan0\ttrue\tHE20')" \
+      "$(printf '%s' '{"radio0":{"up":true,"devices":{"wlan0":{"config":{"mode":"ap","htmode":"HE20"}}}}}' | f602_wireless_aps)"
+    expect_eq 'wireless_aps：config 没带 htmode 时第 4 列留空而不是 null' \
+      "$(printf 'radio0\tphy0-ap0\ttrue\t')" \
+      "$(printf '%s' '{"radio0":{"up":true,"interfaces":[{"ifname":"phy0-ap0","config":{"mode":"ap"}}]}}' | f602_wireless_aps)"
+    expect_eq 'wireless_aps：sta 接口不进结果' '1' \
+      "$(printf '%s' '{"radio0":{"up":true,"config":{"htmode":"HE40"},"interfaces":[
+                        {"ifname":"phy0-ap0","config":{"mode":"ap"}},
+                        {"ifname":"phy0-sta0","config":{"mode":"sta"}}]}}' | f602_wireless_aps | grep -c .)"
+    expect_eq 'wireless_aps：纯数字键（VLAN 之类的杂项）不进结果' '1' \
+      "$(printf '%s' '{"radio0":{"up":true,"devices":{"0":{"config":{"mode":"ap"}},"wlan0":{"config":{"mode":"ap"}}}}}' | f602_wireless_aps | grep -c .)"
+  else
+    _f602_skip 'f602_wireless_aps 纯函数回归' '编译机没有 jq（阶段 3 的 AP 夹具同样吃 jq，一起 SKIP）'
+  fi
+
   # ---- 双布局常量：10/40 的判据直接依赖这几个数，写错就一路误判 ----
   expect_eq 'default ubi = 64 MiB' '67108864' "$((FUR602_UBI_SIZE_DEFAULT))"
   expect_eq 'expand ubi = 114 MiB' '119537664' "$((FUR602_UBI_SIZE_EXPAND))"
@@ -945,7 +973,32 @@ case $me in
     printf 'selftest: kernel: Linux version 6.6.93\n'
     printf 'selftest: procd: -ubus- started\n'
     printf 'selftest: netifd: interface lan setup\n'
+    # 真机每次 ACS 之后都会有的两行（2026-12-06 家享环境取证原样，pri/sec 也照抄）。
+    # 默认夹具刻意做成「config htmode=HE40 而 iwinfo htmode=HE20」，这两行就是
+    # 「AP phy0-ap0 实际带宽 vs 期望」用来归因的证据 —— 少了它们，降级分支虽然还走，
+    # 但只能报「logread 里没有 20/40 那句」，等于把真机上最常见的那条路径没测到。
+    printf 'selftest: daemon.notice hostapd: 20/40 MHz operation not permitted on channel pri=1 sec=5 based on overlapping BSSes\n'
+    printf 'selftest: daemon.notice hostapd: Fallback to 20 MHz\n'
     ;;
+  # —— iw：真机 /usr/sbin/iw（iw 6.9，2026-12-06 实测在位）。10 的带宽判据只吃
+  #    `iw dev <if> survey dump` 这一路（真机 `iw help` 里没有 stats，也没有
+  #    ap_settings；survey 挂在 dev 下，`iw phy X survey dump` 只会吐 usage）。
+  #    形状照抄真机，in-use 频点与 /tmp/ubus-iwinfo-{0,1}.json 的 frequency 对齐
+  #    （2427 / 5240），busy/active 也按真机比例给：2.4G 44%、5G 3.7%，
+  #    stage3 的断言就押这两个数。
+  iw)
+    case $* in
+      *phy1*)
+        printf 'Survey data from phy1-ap0\n'
+        printf '\tfrequency:\t\t5240 MHz [in use]\n\tnoise:\t\t\t-92 dBm\n'
+        printf '\tchannel active time:\t\t566041 ms\n\tchannel busy time:\t\t21070 ms\n'
+        printf '\tchannel receive time:\t\t18459 ms\n\tchannel transmit time:\t\t3100 ms\n' ;;
+      *)
+        printf 'Survey data from phy0-ap0\n'
+        printf '\tfrequency:\t\t2427 MHz [in use]\n\tnoise:\t\t\t-91 dBm\n'
+        printf '\tchannel active time:\t\t506695 ms\n\tchannel busy time:\t\t223966 ms\n'
+        printf '\tchannel receive time:\t\t217764 ms\n\tchannel transmit time:\t\t1958 ms\n' ;;
+    esac ;;
   # —— 这些绝对不能在假根里真跑：只记一行就算了
   reboot|poweroff|halt|shutdown|firstboot|sysupgrade|fw_loadenv)
     printf '%s (selftest: no-op)\n' "$me" ;;
@@ -959,20 +1012,25 @@ SHIM
   #            都被 have uhttpd 门挡住，不链就等于这两条从没在自测里跑过；
   #   px5g   —— 真机 /usr/sbin/px5g（px5g-standalone），「证书生成器 px5g 就位」判它。
   # 桩里没有这三个的分支（除 nc），落到 *) exit 0：只当「存在且能被 command -v 找到」，
-  # 不假装干活。mtdinfo/apk 继续故意不链（真机上就没有，降级路径靠它们验）。
+  # 不假装干活。mtdinfo/apk 继续故意不链（链的是降级路径，见下面那条注释）。
   for n in fw_printenv fw_setenv fw_printsys fw_setsys ubinfo opkg ubus uci nft \
-           iwinfo wifi pidof mtd dmesg logread reboot poweroff halt shutdown firstboot \
+           iwinfo iw wifi pidof mtd dmesg logread reboot poweroff halt shutdown firstboot \
            sysupgrade fw_loadenv nc uhttpd px5g; do
     ln -sf fur602-shim "$FR/usr/sbin/$n"
   done
-  # 桩里备着 mtdinfo/apk 两个分支但故意不链：mtdinfo 属于 nand-utils、apk 是 25.x 的
-  # 包管理器，这个镜像（种子里只有 CONFIG_PACKAGE_ubi-utils=y + opkg）都没有，
-  # 于是 10 里「have mtdinfo → SKIP」「pkgmgr 认 opkg」这两条降级路径才真的被走到。
+  # 桩里备着 mtdinfo/apk 两个分支但故意不链，好让 10 里「have mtdinfo || note」与
+  # 「pkgmgr 认 opkg」两条降级路径真的被走到。上一版写的「真机上就没有」是记反了：
+  # 2026-12-06 真机 `opkg search /usr/sbin/mtdinfo` 查到 mtdinfo 属 nand-utils
+  # 2.2.1-r1（nanddump 同包），`mtdinfo /dev/mtd2` 能正常出键值表；apk 才是真没有
+  # （25.x 的包管理器，本镜像是 opkg）。10 因此从不把 mtdinfo 当依赖。
   ln -sf ../usr/sbin/fur602-shim "$FR/bin/dmesg" 2>/dev/null || true
   # 真机上 nc 落在 /usr/bin。上面 busybox applet 那一批可能已经把 /bin/nc 链成了
   # 真 busybox（本机 busybox 十有八九编了 nc），那样自探就会打到 busybox 自己的 nc 上、
   # 连不上 127.0.0.1:80 而变 000。所以这两条必须排在自动软链之后，把它们覆盖成桩。
   ln -sf ../usr/sbin/fur602-shim "$FR/bin/nc"     2>/dev/null || true
+  # iw 也必须排在自动软链之后：万一编译机的 busybox 编了 iw，/bin 在 PATH 里比
+  # /usr/sbin 靠前，那条真 busybox 会把桩挡掉（survey 拿回来是空的，判据静默降级）。
+  ln -sf ../usr/sbin/fur602-shim "$FR/bin/iw"     2>/dev/null || true
   ln -sf ../usr/sbin/fur602-shim "$FR/usr/bin/nc" 2>/dev/null || true
   # uname 做成脚本：假根跑的是 x86_64 上的编译机内核，不覆盖成 6.6.x/arm64 的话
   # 「内核是 6.6.x」这条会被主机内核骗过去
@@ -1455,6 +1513,36 @@ stage3() {
   else
     _f602_bad '夹具：10 判据通过 中文语言包已落地' '这条压根没跑（LuCI 中文与时区 分组被 --only 拦了？）'
   fi
+  # ---- 带宽判据（2.4G 共存降级）在假设备上的三种形态 ----
+  # 夹具喂的正是真机上最常见的那一套：config HE40 / iwinfo HE20 + logread 里那句
+  # overlapping BSSes → INFO，详情里要带 survey 算出来的 busy=44%；5G 同宽 → PASS。
+  # 这条判据永远不判 FAIL（环境问题不进门禁），单独再兜一遍。
+  if command -v jq >/dev/null 2>&1; then
+    for wv in 'INFO|AP phy0-ap0 实际带宽 vs 期望|44' 'PASS|AP phy1-ap0 实际带宽 vs 期望|同宽'; do
+      _lvl=${wv%%|*}; _rest=${wv#*|}; _k=${_rest%%|*}; _pat=${_rest#*|}
+      if awk -F'\t' -v k="$_k" -v l="$_lvl" '$3==k && $2==l{f=1} END{exit !f}' "$WORK/out/10-default.tsv"; then
+        _f602_ok "夹具：$_k 判 $_lvl" \
+          "$(awk -F'\t' -v k="$_k" '$3==k{print $4; exit}' "$WORK/out/10-default.tsv" | cut -c1-96)"
+      else
+        _f602_bad "夹具：$_k 判 $_lvl" \
+          "$(awk -F'\t' -v k="$_k" '$3==k{print $2": "$4; exit}' "$WORK/out/10-default.tsv" || echo '这条压根没跑（AP 清点走了没 jq 的分支？）')"
+      fi
+      if awk -F'\t' -v k="$_k" -v p="$_pat" '$3==k && index($4,p){f=1} END{exit !f}' "$WORK/out/10-default.tsv"; then
+        _f602_ok "夹具：$_k 的详情里有「$_pat」" 'survey/日志两路证据都进了详情串'
+      else
+        _f602_bad "夹具：$_k 的详情里有「$_pat」" \
+          "$(awk -F'\t' -v k="$_k" '$3==k{print $4; exit}' "$WORK/out/10-default.tsv" | cut -c1-96)"
+      fi
+    done
+    if awk -F'\t' '/实际带宽 vs 期望/ && $2=="FAIL"{f=1} END{exit !f}' "$WORK/out/10-default.tsv"; then
+      _f602_bad '夹具：带宽判据不判 FAIL' \
+        "$(awk -F'\t' '/实际带宽 vs 期望/ && $2=="FAIL"{print $3": "$4; exit}' "$WORK/out/10-default.tsv")"
+    else
+      _f602_ok '夹具：带宽判据不判 FAIL' '共存降级属环境问题，PASS/INFO/SKIP 三种形态都算合格'
+    fi
+  else
+    _f602_skip '夹具：带宽判据三条' '编译机没有 jq：10 的 AP 清点走了 iwinfo 粗判分支'
+  fi
   if [ "$F602_WEB" = 1 ]; then
     # 判据名是设备自探那两条（10 里用 busybox nc 喂一行请求行，不是编译机 curl）
     if awk -F'\t' '$2=="PASS" && $3=="设备本机能访问 http://127.0.0.1/cgi-bin/luci"{f=1} END{exit !f}' "$WORK/out/10-default.tsv"; then
@@ -1726,6 +1814,13 @@ stage4() {
   # 早先这行连 *.sh 一起扫，规则文本自己就带着这个模式，结果永远绿不了。
   t '两份 README 不提老固件的 VLAN 子接口（24.10 是 DSA，口名 lan1/lan2/lan3/wan）' \
     bash -c '! grep -Il "eth0\.[12]" "$1" "$2" >/dev/null' _ "$HERE/README.md" "$ROOT_REPO/README.md"
+  # ⑦ checks.tsv 必须「一行一条判据」：详情里带换行会把记录劈成两行，第二行没有
+  #    STATUS，按列统计的汇总就漏计了（f602_wireless_aps 的两行夹具就是这么劈的）。
+  #    lib.sh 的 _f602_rec 落盘前压平，这里钉住它真的生效；[0-9] 手写四遍是因为
+  #    mawk 不支持 {4} 区间。
+  hits=$(awk -F'\t' '$1 !~ /^[0-9][0-9][0-9][0-9]-/ || NF < 4 {n++} END {printf "%d", n+0}' \
+            "$F602_TSV" 2>/dev/null || true)
+  expect_eq 'checks.tsv 每条记录都是一行且带 STATUS' '0' "${hits:-0}"
 }
 
 # ----------------------------------------------------------------------------

@@ -178,7 +178,7 @@ u-boot env 只有 1 个副本（`uboot-envtools/files/mediatek_filogic` 里
 
 ---
 
-## 6. 刷完一定会看到的四条行为变化
+## 6. 刷完一定会看到的七条行为变化
 
 都不是 bug，写在这里免得当成回归：
 
@@ -209,18 +209,58 @@ u-boot env 只有 1 个副本（`uboot-envtools/files/mediatek_filogic` 里
    `lan1 lan2 lan3` + `wan`，`br-lan` 成员就是这三个。别按老口名写脚本。
 4. **`mtd_layout_label` 出厂没设。** u-boot 按 `default` 处理
    （bl-mt798x `board/mediatek/common/mtd_layout.c` 的 `get_mtd_layout_label()`）。
+5. **2.4G 经常以 `HE20` 上线，哪怕 uci 写的是 `HE40`。** 这是 hostapd 自己的 20/40 BSS
+   共存保护，不是本机型的补丁问题，镜像不背锅。2026-12-06 在一台家用的真机上取到全套一手证据：
+   * 该不该有 40 MHz：`uci get wireless.radio0.htmode` = `HE40`、`/var/run/hostapd-phy0.conf`
+     里 `ht_capab=[HT40+]`、`iw phy phy0 info` 的 `HE Iftypes: AP` 里带 `HE40/2.4GHz`、
+     `iw reg get` 的 CN 给 `2400-2483 @ 40` —— 硬件、配置、法规三者都点头。
+   * 每次 ACS 之后 hostapd 稳定打这两行（`logread | grep -E '20/40 MHz|Fallback'`）：
+     `20/40 MHz operation not permitted on channel pri=1 sec=5 based on overlapping BSSes`
+     / `Fallback to 20 MHz` → AP 最终以 `iwinfo` 报的 `htmode=HE20` 上线。
+   * 为什么保护判得没毛病：2.4G 扫到 **33 颗** BSS（ch1 上 17 颗、ch11 上 12 颗，最强邻居
+     `-53 dBm`），`iw dev phy0-ap0 survey dump` 的 in-use 那条算出来 **busy/active = 44%**、
+     noise `-91 dBm`；同一时刻 5G 只有 **3.7%**，所以 5G 那边是真的 `HE160`
+     （客户端实测 `1921.5 MBit/s 160MHz HE-MCS 9 HE-NSS 2`，重载后回连仍稳）。
+   * 想强上 40 MHz：把 `channel` 从 `auto` 改成固定值绕开 ACS（`uci set wireless.radio0.channel=1`）。
+     这台 wpad **没有** `nooverlappingdep` 选项（`strings /usr/sbin/wpad | grep -i overlap`
+     只有那句日志格式串和 `ht40_intolerant`），所以只能靠绕开 ACS 这一条。家享环境下 2.4G 开
+     40 MHz 大概率净负收益，默认不建议动。
+   * `10` 里对应的判据是 `AP <ifname> 实际带宽 vs 期望`：同宽 `PASS`、被降级 `INFO`
+     （详情带上 hostapd 给的原因和 survey 算出的 busy 百分比）、拿不到 `htmode` `SKIP`。
+     **它永不 `FAIL`** —— 邻居密度是环境，不该进固件的门禁，也不该让 `--expect` 因它变红。
+6. **`wifi reload` 和 `wifi reconf` 是空转。** 脚本里 `reload` 只做 `ubus call network reload`，
+   配置没变就是 no-op（`reconf` 实测同样没重载）。要真重启用：
+   `ssh $H 'wifi down; sleep 2; wifi up'`，判据是 `logread` 里出现
+   `interface state ...->ACS` 与 `ACS-COMPLETED freq=... channel=...`——没有这两行就是没重启过。
+   顺带：裸跑 `wifi` 会打 usage 并 `exit 1`，`/sbin/wifi` 的子命令是
+   `config|up|down|reconf|reload|status|isup`。
+7. **别拿 wpad/hostapd 的 pid 判断「有没有重载」。** 设备上 wpad 常驻（真机见过 `pid 2464`、
+   start=开机+18s），netifd 走 `Set new config for phy` 热重载，pid 和 etime 都不动。
+   两条无害噪音也提前打个招呼，别当回归查：① 每次重载刷一行
+   `radio0: sh: acs_survey: out of range` —— 出自 `/lib/netifd/wireless/mac80211.sh`
+   的 `[ "$channel" -lt 7 ]`（上面几行刚把 `channel` 换成字符串 `acs_survey`），紧接着
+   `[ "$auto_channel" -gt 0 ] && ht_capab="[HT40+]"` 又把值覆盖回去，功能不受影响；
+   属 netifd 上游小瑕疵，**不是本机型的补丁引入的，也不该跟着 PR 一起提**。
+   ② hostapd 退出时 `rmdir[ctrl_interface=/var/run/hostapd]: Permission denied`
+   （`ctrl_interface` 目录属主是 netifd 建的，删不掉而已）。
 
 ## 7. 手工调试速查
 
 设备端命令都是 BusyBox ash + BusyBox applet，**这些没有**：
 `curl`、`tcpdump`、`ethtool`、`jq`、`ss`、`od`、`xxd`、`realpath`、`timeout`、`usleep`、
-`blockdev`、`mtdinfo`（mtd-utils 没选）、`iptables`（fw4 只吃 nft）、`iw`（无线只能看
-`iwinfo`，`iw dev ... ap_settings` 那套不存在）、`busybox --list`（查 applet 只能
-`busybox` 光杆跑一把看 usage）、`openssl` 命令行（只有 `libopenssl` 这个库）。
+`blockdev`、`iptables`（fw4 只吃 nft）、`hostapd_cli`（热重载只能回头看 `logread`）、
+`busybox --list`（查 applet 只能 `busybox` 光杆跑一把看 usage）、`openssl` 命令行（只有
+`libopenssl` 这个库）。
+上一版有两处记反了，2026-12-06 在真机上重验：
+`iw` **是有**的（`/usr/sbin/iw`，iw 6.9），`iw dev <if> survey dump` 也好使（本信道
+noise 与 busy/active 占用率就是从这儿来的），但 `iw help` 里没有 `stats` 也没有
+`ap_settings`，且 survey 挂在 `dev` 下——`iw phy phy0 survey dump` 只会吐一串 usage，
+别把它误判成「这版 iw 没编 survey」；`mtdinfo` **也有**（`opkg search /usr/sbin/mtdinfo`
+→ `nand-utils 2.2.1-r1`，`nanddump` 同包），只是 2.2.1 的输出是键值表，`10` 干脆不依赖它。
 另外三个 BusyBox 版本的坑：`uclient-fetch -S` 不支持、`ps -aux --sort` 不支持、`diff`
 没有（`30` 的跨轮差分因此在自己这侧算）。**有**：`uclient-fetch`（同时是 `/usr/bin/wget`）、`ip`、
 `netstat`、`nft`、`iwinfo`、`logread`、`dmesg`、`nslookup`、`hexdump`、`awk`/`sed -E`、
-`fw_printenv`/`fw_setenv`、`ubinfo`、`mtd`。
+`fw_printenv`/`fw_setenv`、`ubinfo`、`mtd`、`mtdinfo`（nand-utils）、`iw`（6.9，只用 survey）。
 
 ```bash
 H=root@192.168.1.1; P=password
@@ -255,8 +295,8 @@ ssh -o UserKnownHostsFile=/dev/null $H 'sh -c "echo hi"'     # host key 每次�
 | :-- | :-- |
 | 1 | 八个脚本 `bash -n` 过、有可执行位、`--help` 通路在 |
 | 2 | `lib.sh` 的地址解析（v4/v6/带端口/`%zone`）、`mtd_table` 偏移取自 DTB、known_hosts 自愈命令拼装、**ssh argv 组装与连接复用收尾**（`sshpass` 只能包在 `ssh` 外面、`Control*` 三件套齐不齐、`F602_CM_ON` 是不是 0/1、`-O exit` 有没有自带 `ControlMaster=no`、假套接字能不能被 `cm_stop` 删掉） |
-| 3 | 造一台假 FUR-602（chroot + busybox 软链 + `ssh` 桩 + `ubus`/`uci`/`fw_printenv`/`iwinfo`/`nft`/`nc`/`dmesg` 桩 + DTB/`/proc/mtd`/i18n/sysfs `device/driver` 夹具），把 10/20/30/40 真跑一遍；阶段 3 单独 1112 行断言（阶段 1/2/4 各 30/84/15 行，全跑 1241 行：`PASS` 1234 / `INFO` 7 / `FAIL` 0 / `SKIP` 0，2026-12-06 收紧 MAC 口径后连续两次全绿运行实测；片段级条数随 `10` 的运行次数浮动 ±1，两次分别是 1019/1020），含 default / expand / env 与镜像不一致 三种布局形态，外加「截获到的每条设备端片段先过 `ash -n`，再查它在设备上不存在」的片段级检查（1020 条）。MAC 来源那条有四形态夹具（`fakeroot_mac_cells on/off/stale/portmac` = 出厂 MAC+有 cell / 随机 MAC+无 cell / 随机 MAC+有 cell / 锚点口出厂但用户口各派一颗单播地址），分别钉住 `PASS`/`SKIP`/`FAIL`/`PASS+note` 四条分支——第四形态专门保证「DSA 换派法」不会被当成故障 |
-| 4 | 静态约束：不给 bash 内置变量赋值、不带引号的 heredoc 只喂一行展开、设备端不用 gawk 专属函数、不调没编进镜像的 applet、README 交叉引用不漂 |
+| 3 | 造一台假 FUR-602（chroot + busybox 软链 + `ssh` 桩 + `ubus`/`uci`/`fw_printenv`/`iwinfo`/`nft`/`nc`/`dmesg` 桩 + DTB/`/proc/mtd`/i18n/sysfs `device/driver` 夹具），把 10/20/30/40 真跑一遍；阶段 3 单独 1127 行断言（阶段 1/2/4 各 31/88/16 行，全跑 1262 行：`PASS` 1255 / `INFO` 7 / `FAIL` 0 / `SKIP` 0，2026-12-06 加「AP 实际带宽 vs 期望」判据、修掉 survey 解析后连续两次全绿运行实测；片段级条数随 `10` 的运行次数浮动 ±1，本轮两次都是 1030），含 default / expand / env 与镜像不一致 三种布局形态，外加「截获到的每条设备端片段先过 `ash -n`，再查它在设备上不存在」的片段级检查（1030 条）。MAC 来源那条有四形态夹具（`fakeroot_mac_cells on/off/stale/portmac` = 出厂 MAC+有 cell / 随机 MAC+无 cell / 随机 MAC+有 cell / 锚点口出厂但用户口各派一颗单播地址），分别钉住 `PASS`/`SKIP`/`FAIL`/`PASS+note` 四条分支——第四形态专门保证「DSA 换派法」不会被当成故障 |
+| 4 | 静态约束：不给 bash 内置变量赋值、不带引号的 heredoc 只喂一行展开、设备端不用 gawk 专属函数、不调没编进镜像的 applet、README 交叉引用不漂、`checks.tsv` 一行一条判据（详情里的换行落盘前压平）|
 
 已知**不仿真**的部分（这些只能靠真机）：
 
@@ -286,7 +326,7 @@ ssh -o UserKnownHostsFile=/dev/null $H 'sh -c "echo hi"'     # host key 每次�
 | 2 | 布局自洽 | `./10-bringup-check.sh --expect <布局>` | `双布局自洽` 分组全 PASS，FAIL 数为 0 |
 | 3 | 分区表 | 同上（`--only 分区`） | default 8 区 / expand 6 区，偏移与 DTB 节点名一致 |
 | 4 | overlay 可写 | 同上（`--only overlay`） | `/overlay` rw、三卷齐、LEB=126976 |
-| 5 | 无线起没起 | 同上（`--only 无线`） | 2.4G + 5G 各 1 个 AP、channel≠0、Factory EEPROM 非全零 |
+| 5 | 无线起没起 | 同上（`--only 无线`） | 2.4G + 5G 各 1 个 AP、channel≠0、Factory EEPROM 非全零；`AP <if> 实际带宽 vs 期望` 允许是 `PASS` 或 `INFO`（2.4G 被共存保护降级成 HE20 就是 INFO，见 §6 第 5 条），**不该有 FAIL** |
 | 6 | 中文与时区 | 同上（`--only 中文`） | zh-cn `.lmo` 在、`lang=auto`、`Asia/Shanghai`/`CST-8` |
 | 6.5 | 有线 MAC 不随机 | 同上（`--only 网络`） | `网卡 MAC 取自 Factory（DTS nvmem cell）`为 `PASS`：`eth0` = `Factory@0x2a`、wan = `Factory@0x24`、六个有线口本地管理位全 0、dmesg 里 0 条 `generated random MAC address`；`lan1..lan3` 与 `br-lan` 的实测形状看同一次运行里的两条 `INFO`。`SKIP` 说明刷进去的还是没这笔 DTS 改动的镜像 |
 | 7 | LuCI 可访问 | 浏览器 `http://192.168.1.1/cgi-bin/luci/` | 登录页正常、非白屏 |
@@ -302,6 +342,7 @@ ssh -o UserKnownHostsFile=/dev/null $H 'sh -c "echo hi"'     # host key 每次�
 | 起不来/掉回 web failsafe | 断电按 reset 上电 → 刷对应布局的 factory.bin | 换布局只改了 env；或 `u-boot-env` 分区写坏（只有 1 副本） |
 | `ubi` 挂不上、`/overlay` 只读 | `./20-evidence.sh --only ubi,分区` 后翻 `raw/` | rootfs_data 太小（default 64 MiB 挤）、NMBM 标了坏块 |
 | 无线起不来 / 只有一频段 | `./20-evidence.sh --only 无线` + `dmesg \| grep -i mt79` | EEPROM nvmem 没读到（Factory RO 位/偏移错）、`mt7981-wo-firmware` 没装、`mt7915e` 被 blacklist |
+| 2.4G 只有 20 MHz（`iwinfo` 报 `HE20`，uci 写的是 `HE40`） | `./10-bringup-check.sh --only 无线`，再 `ssh $H "logread \| grep -E '20/40 MHz\|Fallback'"` | hostapd 的 20/40 BSS 共存保护：周边 AP 太密（`iw dev phy0-ap0 survey dump` 看 busy/active 与 noise）。**环境不是故障**，要 40 MHz 就把 `channel` 改成固定值绕开 ACS；见 §6 第 5 条 |
 | 主机名不是 `AirE-XXXX` | `./10-bringup-check.sh --only 主机名`；`ls /etc/uci-defaults/` | `Factory@0x24` 读出全零；uci-defaults 被上一版镜像的 `AP-<别的后缀>`／用户自己改的名字挡住；用户自己改过名（脚本只动出厂默认值） |
 | 六个有线口 MAC 每轮重启都变（本地管理位为 1） | `./10-bringup-check.sh --only 网络`、`./20-evidence.sh --only dt_mac_cells` | 刷进去的镜像里 DTB 没有 `mac-address` cell（`nvmem-layout` 里只有 `eeprom@0`）：内核拿不到出厂值，`CONFIG_NET_RANDOM_ETHADDR` 生效。修在 DTS（`mt7981b-honor-fur-602.dtsi`），不在设备端 |
 | LuCI 白屏 | `./20-evidence.sh --only luci` | `luci-lib-base`/主题没落地、`/www` 权限 |
