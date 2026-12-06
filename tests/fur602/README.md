@@ -255,7 +255,7 @@ ssh -o UserKnownHostsFile=/dev/null $H 'sh -c "echo hi"'     # host key 每次�
 | :-- | :-- |
 | 1 | 八个脚本 `bash -n` 过、有可执行位、`--help` 通路在 |
 | 2 | `lib.sh` 的地址解析（v4/v6/带端口/`%zone`）、`mtd_table` 偏移取自 DTB、known_hosts 自愈命令拼装、**ssh argv 组装与连接复用收尾**（`sshpass` 只能包在 `ssh` 外面、`Control*` 三件套齐不齐、`F602_CM_ON` 是不是 0/1、`-O exit` 有没有自带 `ControlMaster=no`、假套接字能不能被 `cm_stop` 删掉） |
-| 3 | 造一台假 FUR-602（chroot + busybox 软链 + `ssh` 桩 + `ubus`/`uci`/`fw_printenv`/`iwinfo`/`nft`/`nc`/`dmesg` 桩 + DTB/`/proc/mtd`/i18n/sysfs `device/driver` 夹具），把 10/20/30/40 真跑一遍；阶段 3 单独 1111 条断言（阶段 1/2/4 各 30/84/15 条，全跑 1240 行：`PASS` 1233 / `INFO` 7 / `FAIL` 0 / `SKIP` 0，2026-12-06 收紧 MAC 口径后那次全绿运行实测），含 default / expand / env 与镜像不一致 三种布局形态，外加「截获到的每条设备端片段先过 `ash -n`，再查它在设备上不存在」的片段级检查（1019 条）。MAC 来源那条有四形态夹具（`fakeroot_mac_cells on/off/stale/portmac` = 出厂 MAC+有 cell / 随机 MAC+无 cell / 随机 MAC+有 cell / 锚点口出厂但用户口各派一颗单播地址），分别钉住 `PASS`/`SKIP`/`FAIL`/`PASS+note` 四条分支——第四形态专门保证「DSA 换派法」不会被当成故障 |
+| 3 | 造一台假 FUR-602（chroot + busybox 软链 + `ssh` 桩 + `ubus`/`uci`/`fw_printenv`/`iwinfo`/`nft`/`nc`/`dmesg` 桩 + DTB/`/proc/mtd`/i18n/sysfs `device/driver` 夹具），把 10/20/30/40 真跑一遍；阶段 3 单独 1112 行断言（阶段 1/2/4 各 30/84/15 行，全跑 1241 行：`PASS` 1234 / `INFO` 7 / `FAIL` 0 / `SKIP` 0，2026-12-06 收紧 MAC 口径后连续两次全绿运行实测；片段级条数随 `10` 的运行次数浮动 ±1，两次分别是 1019/1020），含 default / expand / env 与镜像不一致 三种布局形态，外加「截获到的每条设备端片段先过 `ash -n`，再查它在设备上不存在」的片段级检查（1020 条）。MAC 来源那条有四形态夹具（`fakeroot_mac_cells on/off/stale/portmac` = 出厂 MAC+有 cell / 随机 MAC+无 cell / 随机 MAC+有 cell / 锚点口出厂但用户口各派一颗单播地址），分别钉住 `PASS`/`SKIP`/`FAIL`/`PASS+note` 四条分支——第四形态专门保证「DSA 换派法」不会被当成故障 |
 | 4 | 静态约束：不给 bash 内置变量赋值、不带引号的 heredoc 只喂一行展开、设备端不用 gawk 专属函数、不调没编进镜像的 applet、README 交叉引用不漂 |
 
 已知**不仿真**的部分（这些只能靠真机）：
