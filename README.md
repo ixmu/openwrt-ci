@@ -20,7 +20,10 @@
 - 本仓库只做两件事：放 `.config` 种子配置、放 Actions 工作流和 diy 脚本。固件源码在别处，编译在 Actions 里跑。
 - 固件默认管理地址：`192.168.1.1`，默认用户：`root`，默认密码：`password`。
   MT7981 这一支自本版起是**普通路由器形态**（未做纯 AP 化），刷机后直接访问 `http://192.168.1.1` 即可。
-- 默认主机名：`Air-<MAC 后 4 位>`，原因和取值顺序见 [HONOR FUR-602 → 默认主机名](#默认主机名-air-mac-后-4-位)。
+- 默认主机名：`AirE-<MAC 后 4 位>`，原因和取值顺序见 [HONOR FUR-602 → 默认主机名](#默认主机名-aire-mac-后-4-位)。
+- 登录页外观：固件装了 `luci-theme-argon`，登录页不显示 logo、主机名和底部的版本信息，浏览器标签页
+  的标题固定成 `Enterprise-level network equipment`（不再带主机名和「LuCI」），见
+  [CI 构建说明 → 固定行为](#固定行为)。
 - 固件源码：
   - [ixmu/immortalwrt-24.10](https://github.com/ixmu/immortalwrt-24.10) @ `main` —— MT7981 / FUR-602（内核 6.6，无线走主线 mt76）
   - [LiBwrt/openwrt-6.x](https://github.com/LiBwrt/openwrt-6.x) @ `25.12-nss` —— IPQ60xx
@@ -105,7 +108,7 @@ immortalwrt-24.10-snapshot-r<rev>-<sha>-mediatek-filogic-honor_fur-602-expand-sq
 - 从 hanwckf 的老固件（分区形状不同）首次升到 expand，需要 `sysupgrade -F` 跳过镜像兼容性检查。
 - rootfs 固定是 squashfs-on-UBI，`KERNEL_IN_UBI := 1`，`ubinize` 参数 `BLOCKSIZE=128k` / `PAGESIZE=2048` / `-E 5`。
 
-### 默认主机名 `Air-<MAC 后 4 位>`
+### 默认主机名 `AirE-<MAC 后 4 位>`
 
 MAC 没法编译进镜像，所以 `scripts/immortalwrt.sh` 往源码树塞一个
 `/etc/uci-defaults/99_device_hostname`，首次开机现场生成。`/etc/init.d/boot` 会先跑
@@ -140,8 +143,9 @@ MAC 没法编译进镜像，所以 `scripts/immortalwrt.sh` 往源码树塞一�
 字符落在 `2/3/6/7/a/b/e/f`）一律只当最后兜底，否则主机名会跟着每次重启一起变。
 
 改名规则：只有当前值属于下面这批「出厂默认形状」时才会被动 —— 空值、`ImmortalWrt`、`OpenWrt`、`openwrt`、
-`AP-<本机后缀>`（前缀早期是 `AP-`）、以及 `Air-<四位十六进制>`（上一批镜像用随机的 `eth0` 算过后缀，
-必须允许覆盖）。形状对不上的一律视为用户自己起的名字，不动。全部落空时脚本返回非 0，
+`AP-<本机后缀>`（第一代前缀，且只认后缀对得上的那一个）、`Air-<四位十六进制>`（第二代前缀，上一批镜像用
+随机的 `eth0` 算过后缀，必须允许覆盖）、以及 `AirE-<四位十六进制>`（当前前缀，覆盖它是为了在取值口径变化后
+重新对齐铭牌）。形状对不上的一律视为用户自己起的名字，不动。全部落空时脚本返回非 0，
 uci-defaults 文件被留下，下次开机再试。
 
 ### 真机验收与取证（tests/fur602）
@@ -185,8 +189,10 @@ cd tests/fur602
   引用，但会影响所有走同一 dtsi 的机型，目前先靠主机名脚本的取值顺序绕开。
 - 主机名后缀依赖 `Factory@0x24` 里的 MAC 与实际接线一致；换过 WAN 口或改过 `@device.macaddr`
   的设备，后缀可能对不上铭牌。
-- 固件里装了 `luci-theme-argon`，但华为风格登录页补丁 `scripts/argon-huawei-login.sh` 在本机型没有
-  被调用，登录页是 argon 原版外观，见[历史沿革](#历史沿革-)。
+- argon 登录页的清理范围见 [CI 构建说明 → 固定行为](#固定行为)。有两处是它故意保不住的：
+  **后台管理页**的浏览器标题照旧带主机名（多台设备一起管时要靠它认机器，脚本走的是模板分支而不是
+  硬改整行，所以后台输出一字节都没变）；PWA 的 `apple-mobile-web-app-title` 之类 meta 一旦上游改了
+  写法就只 `::warning` 提醒、不停建 —— 那个只有把网页加到手机桌面时才看得见，不值得为它红一次。
 
 ## CI 构建说明 [![](https://img.shields.io/badge/-工作流参数-FFFFFF.svg)](#ci-构建说明-)
 
@@ -237,10 +243,31 @@ cd tests/fur602
 - `Organize Files` 会校验 `sha256sums`、软件包目录和镜像是否真的存在（`ipk`/`apk` 两种后缀都收，
   切换源码分支后不用改工作流）。run 页面的 **Job Summary** 依次列出：产物清单（文件名 + 大小）、
   配置改值/未生效明细、固件包校验结果。
-- MT7981 的 push 触发带 `paths` 过滤：只有工作流、`configs/mt7981-6.6.config`、`scripts/immortalwrt.sh`
-  变动才会重新编译，改文档不会白烧一次构建。`scripts/argon-huawei-login.{sh,css}` 已从这里摘掉
-  （本机型不注入，改样式不该触发整机重编），接回注入时要一并加回。
+- MT7981 的 push 触发带 `paths` 过滤：只有工作流、`configs/mt7981-6.6.config`、`scripts/immortalwrt.sh`、
+  `scripts/argon-login-clean.{sh,css}` 变动才会重新编译，改文档不会白烧一次构建。argon 那两个文件要列是
+  因为 `immortalwrt.sh` 只是调用它们：只改 CSS 就能改登录页外观，`immortalwrt.sh` 自己一个字都不用动。
   `scripts/prune-release-assets.sh` 故意不列：它只影响发版最后一步的清理，不影响镜像内容。
+- **装了 argon 主题就把登录页清理一遍**（两条工作流都做：`immortalwrt.sh` 和 `libwrt.sh` 末尾各调一次
+  `scripts/argon-login-clean.sh`，外观全在 `scripts/argon-login-clean.css` 里）。效果是登录页不显示
+  argon 自带的 logo（`img.icon`）、主机名（`span.brand-text`）和底部整块页脚（`Powered by LuCI` /
+  `ArgonTheme vX` / 发行版名 + 版本号），浏览器标签页的标题固定成 `Enterprise-level network equipment`。
+  外观上表单、二次认证、错误提示这些 DOM 一个都没动，只在模板的 `</head>` 前插一行 `<link>`；标题只动
+  `<title>` 那一行文本。登录功能不受上游改布局的影响。要点：
+  - 开关是 `.config` 里的 `CONFIG_PACKAGE_luci-theme-argon`，主题没编进固件就整个空操作；
+  - 两个大版本的模板布局不同，脚本里分两条分支：3.x（LiBwrt 浅克隆的 master）共用 `<head>` 在
+    `head.ut`，注入的 `<link>` 包在 `{% if (is_login): %}` 里，后台一帧都不动；24.10 的 ucode 移植版
+    （2.4.3，MT7981 用的就是它）没有 `head.ut`，整个 `<head>` 在登录页专用的 `header_login.ut` 里，不用加判断；
+  - 标题的固定文案就是脚本开头那行 `login_title`（不许含单引号、尖括号和 `&`，否则拼出来的模板要么语法
+    坏掉要么是坏 HTML）。2.4.3 那份模板只给登录页用，`<title>` 整行换掉，PWA 的
+    `apple-mobile-web-app-title` / `application-name` 两条 meta 一起换；3.x 的 `<title>` 在后台共用的
+    `head_meta.ut` 里，改成 `{% if (login_title): %}` 分支 —— `else` 那一支是从文件里现读出来逐字回填的
+    原行，所以后台标题（照旧带主机名，多台设备一起管时要靠它认机器）一个字节都不变；另外给 `head.ut`
+    调用 `head_meta` 的那行补一个 `login_title` 参数、并把登录页的 `hostname` 换成固定文案，参数表的其余
+    部分照抄，上游添了新参数也不会被这次改动弄丢。锚点形状不认识就停建，不硬猜；
+  - `<link>` 插在主题自带样式表和 argon 内联的深色 CSS 之后，浅色/深色都压得住，CSS 里再各带一条
+    `!important` 兜底；URL 上的 `?v=` 取 CSS 内容的哈希，改一笔外观浏览器就立刻换新的；
+  - 一个模板都没补上就 `::error` 停建：宁可构建红，也别让「登录页不暴露主机名、上游版本号和 LuCI」
+    这条悄悄失效。
 - 机型靠 config 里的 `CONFIG_TARGET_BOARD` / `CONFIG_TARGET_SUBTARGET` 两行识别（工作流用它们拼缓存 key
   和产物目录名）。**完整 dump 常常自带这两行**，再在文件头补一份就会出现重复；工作流只取第一条。缺这两行时
   构建会直接失败并提示。
@@ -274,8 +301,16 @@ cd tests/fur602
   `git show 16346b2^:scripts/immortalwrt.sh`（658 行，含 owut `sysupgrade.conf`、`99_clear_ula_prefix`、
   `99_drop_sqm_config`、`99_drop_turboacc_config`、`99_net_ap_mode` 和 argon 登录页调用）。
   那些块都带真机实测过的注释，直接粘回来仍能用，但要重新过一遍编译和刷机验证。
-  argon 登录页补丁这次还顺手从 MT7981 工作流的 `on.push.paths` 里摘了出去（脚本和 css 都还在仓库里，
-  `scripts/libwrt.sh` 那条链路照常调用它们）——本机型不注入的文件不该触发整机重编。
+  其中的 argon 华为风格登录页补丁（`scripts/argon-huawei-login.sh` / `.css`）后来整个废弃：那套东西
+  连登录页布局一起改（左品牌栏右卡片、输入框换样式），上游 argon 一改布局就有风险，也没有非要不可的理由。
+  现在换成只藏不切的窄版：`scripts/argon-login-clean.{sh,css}` 只把 logo、主机名和底部版本页脚
+  `display:none` 掉、浏览器标题换成固定文案，其余一律用主题原版外观。想取回华为那套：`git show 92f2ac8:scripts/argon-huawei-login.sh`。
+- **默认主机名前缀换成了 `AirE-`**（`AP-` → `Air-` → `AirE-`，第三代：`Air-` 是随华为界面那套定制一起
+  取得的名，定制废弃后前缀也换个形状）。
+  注入的 uci-defaults 认这三代自家形状：刷机或保配置升级时，空值/出厂名、`AP-<本机后缀>`、
+  `Air-<四位十六进制>`、`AirE-<四位十六进制>` 都会被改写成 `AirE-<本机后缀>`；形状对不上的一律当用户
+  自命名处理，不动。注入文件名本身早在换成 `99_device_hostname` 时就不再绑定前缀，因此这次不用改文件名，
+  脚本里那条 `rm -f /etc/uci-defaults/99_ap_hostname` 也照旧留着。
 - **Release tag 已从 `Immortalwrt-MT7981-5.4` 改名为 `Immortalwrt-MT7981-6.6`**。老名字诞生于源码还在
   5.4 内核的时期，内核升到 6.6 后一直没改，名不符实。改名的代价说清楚：发版落到新 tag 页，
   `Immortalwrt-MT7981-5.4` 上已有的历史 asset 不会自动搬走，也不再被这条工作流更新

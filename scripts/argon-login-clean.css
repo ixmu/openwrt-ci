@@ -1,0 +1,43 @@
+/*
+ * argon 主题登录页清理：不显示 logo、不显示主机名，也不显示底部的
+ * 「Powered by LuCI / ArgonTheme vX / 发行版名 + 版本号」那一整块页脚。
+ *
+ * 由 scripts/argon-login-clean.sh 复制到 luci-theme-argon 的
+ * htdocs/luci-static/argon/css/login-clean.css，并且只在登录页引用。
+ *
+ * 规则一律圈在 .login-page 里面：后台管理页的侧栏（.main-left .sidenav-header .brand）
+ * 和顶栏（header .fill .container .flex1 .brand）里也有 .brand / .logo，模板注入已经
+ * 保证后台不会引到这个文件，这里再套一层作用域，万一哪天被多引一次也不会把后台的品牌
+ * 区一起藏掉。
+ *
+ * 为什么同一个东西写好几条选择器：两个大版本的 DOM 层级和特异度都不一样，与其逐条对齐
+ * 特异度，不如每条都带 !important —— 这里要的就是「绝对不显示」。
+ *   argon 2.4.x（ImmortalWrt 24.10 的 luci feed 里那份 ucode 移植版，MT7981 用的就是它）
+ *     .login-page > .login-container > .login-form > a.brand > img.icon + span.brand-text
+ *     页脚是 .login-page .login-container footer（自带 position:absolute;bottom:0，
+ *     藏掉不占位、排版不动）
+ *   argon 3.x（jerrykuku master，LiBwrt 那条浅克隆用的就是它）
+ *     .login-page[data-login-style] > main.login-container > .login-form > a.brand，
+ *     页脚 .login-page footer 里还有 .login-footer-links；「居中」布局另有
+ *     .login-page[data-login-style="centered"] .login-form .brand 这条更高的特异度
+ * 藏 .brand 这一个容器其实就够了（logo 和主机名都是它的子元素），.icon / .brand-text
+ * 两条是给上游哪天把这两个元素挪出 .brand 时兜底；footer 下的两条同理。
+ *
+ * 这个文件只管「看不见」，不管「叫什么名」：浏览器标签页的标题是模板渲染出来的文本，
+ * CSS 改不动，由 argon-login-clean.sh 改掉模板里的 <title>（固定文案是它开头那个
+ * login_title）。除此之外这里刻意不碰布局，免得上游一改登录页结构就把登录功能改坏。
+ */
+
+/* argon 自带的 logo（img.icon）+ 主机名（span.brand-text） */
+.login-page .login-form .brand,
+.login-page .login-form .brand .icon,
+.login-page .login-form .brand .brand-text {
+	display: none !important;
+}
+
+/* 底部页脚：Powered by LuCI、ArgonTheme 版本、发行版版本，以及 argon-config 可配的 .ftc */
+.login-page footer,
+.login-page footer .login-footer-links,
+.login-page footer .ftc {
+	display: none !important;
+}

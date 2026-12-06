@@ -16,12 +16,11 @@ on:
       - .github/workflows/Immortalwrt-MT7981-6.6.yml
       - configs/mt7981-6.6.config
       - scripts/immortalwrt.sh
-      # scripts/argon-huawei-login.{sh,css} 不列进来：本机型不注入它（`16346b2` 精简 diy 脚本
-      # 时去掉了调用，现在只有 scripts/libwrt.sh 用它，而 LiBwrt 那条工作流没有 push 触发）。
-      # 改一个不影响本机型镜像的样式文件要烧掉一次数小时构建，不值。哪天把注入接回
-      # scripts/immortalwrt.sh，把下面两条一起加回来：
-      #   - scripts/argon-huawei-login.sh
-      #   - scripts/argon-huawei-login.css
+      - scripts/argon-login-clean.sh
+      - scripts/argon-login-clean.css
+      # argon-login-clean.{sh,css} 必须列：它是 immortalwrt.sh 调出去的第二只手，改 CSS
+      # 就能改登录页外观，但 immortalwrt.sh 自己一个字都不用动。不列的话改完样式发出去
+      # 的固件还是旧外观。
       # scripts/prune-release-assets.sh 故意不列在这里：它只影响发版最后一步的清理，
       # 不影响镜像内容，改了它不值得重新编译；下次构建（不论什么理由触发）自然会用到最新版
   schedule:
@@ -442,7 +441,7 @@ jobs:
           - ⚽ 固件源码: ${{ env.REPO_URL }}
           - 💝 源码分支: ${{ env.REPO_BRANCH }}
           - 🔑 默认密码: password
-          - 🏷️ 默认主机名: `Air-<MAC 后 4 位>`（后缀取 **WAN 侧** 那颗出厂 MAC：fur-602 是 `Factory` 分区 @0x24 的 `08:84:fb:0e:2a:a4`，即 `Air-2AA4`，与机身铭牌一致。首次开机由 uci-defaults 现场 `mtd_get_mac_binary` 读出来，不写死在镜像里；不能取物理 LAN 口那颗 —— 这块板 u-boot 环境里的 `ethaddr` 是它自己摇出来的（本地管理位为 1），内核因此每次开机给交换机 CPU 口再摇一个随机 MAC，后缀会跟着重启一起变。细节见 README。仅首次开机生效一次，之后自行改名不会被覆盖；上一批镜像的 `AP-<同一后缀>` 会在刷机后自动改名）
+          - 🏷️ 默认主机名: `AirE-<MAC 后 4 位>`（后缀取 **WAN 侧** 那颗出厂 MAC：fur-602 是 `Factory` 分区 @0x24 的 `08:84:fb:0e:2a:a4`，即 `AirE-2AA4`，与机身铭牌一致。首次开机由 uci-defaults 现场 `mtd_get_mac_binary` 读出来，不写死在镜像里；不能取物理 LAN 口那颗 —— 这块板 u-boot 环境里的 `ethaddr` 是它自己摇出来的（本地管理位为 1），内核因此每次开机给交换机 CPU 口再摇一个随机 MAC，后缀会跟着重启一起变。细节见 README。仅首次开机生效一次，之后自行改名不会被覆盖；前缀换过两代（`AP-` → `Air-` → `AirE-`），老镜像留下的 `AP-<同一后缀>` 与 `Air-<四位十六进制>` 会在刷机后自动改名）
           - 🌐 默认网络形态: **普通路由器**（没有做纯 AP 化）。按 `board.d/02_network` 的出厂划分 `ucidef_set_interfaces_lan_wan "lan1 lan2 lan3" wan`：`wan` 是 DSA 逻辑口（`&switch` 的 `port@0`）、`lan` 是 `br-lan`（成员 `lan1 lan2 lan3`，分别是 `port@3`/`port@2`/`port@1`），`lan` 静态 `192.168.1.1`、DHCP/DNS 照常开启，刷机后直接访问 http://192.168.1.1。注意 24.10 走内核 DSA，口名与 hanwckf 那套 5.4 老固件（swconfig + CPU 口上的 VLAN 子接口）完全不同，老脚本要改
           - 📦 两种 Flash 布局同时出镜像，对应 bl-mt798x U-Boot 环境变量 `mtd_layout_label` 的两个取值：
             - `default` → profile `honor_fur-602`：`ubi` 分区 @0x580000，64 MiB（`IMAGE_SIZE := 65536k`）

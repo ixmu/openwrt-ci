@@ -2,9 +2,6 @@
 # LiBwrt 6.12 定制脚本，由工作流在 make defconfig 之前执行（原因同上，必须 set -e）。
 set -euo pipefail
 
-# 同 argon 主题的登录页样式文件在本脚本同级目录，先把它定位出来
-script_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
-
 # 用 NONGFAH 的版本替换仓库自带的 athena LED 插件
 rm -rf package/emortal/luci-app-athena-led
 git clone --depth=1 https://github.com/NONGFAH/luci-app-athena-led package/luci-app-athena-led
@@ -15,6 +12,11 @@ chmod +x package/luci-app-athena-led/root/etc/init.d/athena_led \
 rm -rf package/themes/luci-theme-argon
 git clone --depth=1 https://github.com/jerrykuku/luci-theme-argon.git package/themes/luci-theme-argon
 
-# 登录页改高仿华为企业路由风格。必须放在上面的浅克隆之后：这个脚本要在已存在的
-# 主题目录里插 <link>，否则 package/themes/luci-theme-argon 还不存在。
-"$script_dir/argon-huawei-login.sh"
+# Argon 主题的登录页清理：不显示 logo、主机名和底部那块「Powered by LuCI / ArgonTheme /
+# 发行版版本」。必须在上面的 clone 之后调用 —— clone 会把整个 package/themes/luci-theme-argon
+# 先 rm -rf 掉，早改一步改动就没了。argon 用的是 master（3.x）：共用 <head> 在
+# ucode/template/themes/argon/head.ut 里，注入的 <link> 包在 {% if (is_login): %} 内，
+# 后台管理页外观一点都不动。开关在脚本自己手里：.config 里没有 CONFIG_PACKAGE_luci-theme-argon
+# 就整个空操作；configs/ipq60xx-6.12.config 是 =y，所以每次构建都会动手。
+script_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+"$script_dir/argon-login-clean.sh"

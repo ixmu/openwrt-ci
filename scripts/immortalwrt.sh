@@ -17,7 +17,7 @@ if [ ! -d package/base-files/files ]; then
 	exit 1
 fi
 
-# 默认主机名 = Air-<MAC 后 4 位>，MAC 取 **WAN 口** 那颗（设备的机身铭牌、网管台账上
+# 默认主机名 = AirE-<MAC 后 4 位>，MAC 取 **WAN 口** 那颗（设备的机身铭牌、网管台账上
 # 登记的都是 WAN 侧 MAC，且每台设备独有）。
 #
 # 为什么不用 LAN 口 MAC：mt7981 这块板的 u-boot 环境里 ethaddr 是它自己摇出来的
@@ -37,23 +37,24 @@ fi
 # 脚本：/etc/init.d/boot 先跑 config_generate（board.d 就是在这儿写 /etc/config/network），
 # 之后才按文件名顺序 source 这些脚本，返回 0 就把它删掉 —— 于是只生效一次。
 #
-# 前缀早期是 AP-，现在改成 Air-（对齐华为 AirEngine 系列的命名风格）；为了让已经刷了
-# 旧默认值的设备保配置升级后也能改过来，脚本额外认「AP-／Air-＋四位十六进制」这两种
-# 自家产物 —— 老设备上一次算出来的后缀本身就不可信，必须允许覆盖。
+# 前缀换过三代：AP- → Air- → 现在的 AirE-。为了让已经刷了旧默认值的设备保配置升级后也能
+# 改过来，脚本额外认「AP-／Air-／AirE-＋四位十六进制」这几类自家产物 —— 老设备上一次算出来
+# 的后缀本身就不可信（早期取的是 eth0 那颗每次重启都变的随机 MAC），必须允许覆盖。AP- 只放行
+# 「AP-＋本机后缀」那一个，免得把用户自己起的 AP-XXYY 一起拍掉；两道判断的区别见下面两处 case。
 hostdir=package/base-files/files/etc/uci-defaults
 mkdir -p "$hostdir"
 cat > "$hostdir/99_device_hostname" <<'HUD'
 #!/bin/sh
-# 由 scripts/immortalwrt.sh 注入：首次开机把主机名设成 Air-<WAN 口 MAC 后 4 位>。
+# 由 scripts/immortalwrt.sh 注入：首次开机把主机名设成 AirE-<WAN 口 MAC 后 4 位>。
 # 这个文件被 /etc/init.d/boot 以 source 方式执行（此时 config_generate 已经跑完，
 # /etc/config/network 里 board.d 写的东西都在了），不要依赖 bash 语法。
 
 # ---- 只改出厂默认值 -------------------------------------------------------
-# 用户自己起的名字不被动。AP-* 与 Air-<四位十六进制> 先放行：这两类是本仓库历史镜像
+# 用户自己起的名字不被动。AP-* 与 Air-/AirE-<四位十六进制> 先放行：这几类是本仓库历史镜像
 # 写进去的默认值，等算出本机后缀之后再判断（见下面第二道 case）。
 cur="$(uci -q get system.@system[0].hostname || true)"
 case "$cur" in
-	'' | ImmortalWrt | OpenWrt | openwrt | AP-* | Air-[0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f]) ;;
+	'' | ImmortalWrt | OpenWrt | openwrt | AP-* | Air-[0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f] | AirE-[0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f]) ;;
 	*) exit 0 ;;
 esac
 
@@ -187,12 +188,13 @@ done
 suffix="$(printf '%s' "$mac" | tr -d ':' | tr 'a-f' 'A-F' | tail -c 4)"
 [ "${#suffix}" -eq 4 ] || exit 1
 
-name="Air-$suffix"
-# 第二道判断：先前放行的 AP-* 只认后缀跟本机 MAC 对得上的那一个，才升级成 Air-<后缀>；
-# 后缀对不上说明是用户自己起的名字，照旧不动。Air-<四位十六进制> 一律覆盖 —— 上一批
-# 镜像用 eth0 那颗随机 MAC 算过后缀，不覆盖的话设备重启一次主机名就跟配置差一次。
+name="AirE-$suffix"
+# 第二道判断：先前放行的 AP-* 只认后缀跟本机 MAC 对得上的那一个，才升级成 AirE-<后缀>；
+# 后缀对不上说明是用户自己起的名字，照旧不动。Air-/AirE-<四位十六进制> 一律覆盖 —— 前一批
+# 镜像用 eth0 那颗随机 MAC 算过后缀，不覆盖的话设备重启一次主机名就跟配置差一次；而前缀本身
+# 换过两次，认旧形状才能让保配置升级的设备也跟上。
 case "$cur" in
-	'' | ImmortalWrt | OpenWrt | openwrt | "AP-$suffix" | "Air-$suffix" | Air-[0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f]) ;;
+	'' | ImmortalWrt | OpenWrt | openwrt | "AP-$suffix" | "Air-$suffix" | "AirE-$suffix" | Air-[0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f] | AirE-[0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f]) ;;
 	*) exit 0 ;;
 esac
 # 文件名从 99_ap_hostname 改成 99_device_hostname，保配置升级后万一还留着旧文件，删掉避免歧义
@@ -208,3 +210,13 @@ echo "$name" >/proc/sys/kernel/hostname 2>/dev/null || true
 exit 0
 HUD
 chmod 755 "$hostdir/99_device_hostname"
+
+# Argon 主题的登录页清理：不显示 logo、主机名和底部那块「Powered by LuCI / ArgonTheme /
+# 发行版版本」。它改的是 luci feed 里的主题目录（./scripts/feeds install 已经跑过，软链
+# package/feeds/luci/luci-theme-argon 在的），和上面那份 uci-defaults 互不相干，放最后。
+# 开关在脚本自己手里：.config 里没有 CONFIG_PACKAGE_luci-theme-argon=y 就整个空操作；
+# configs/mt7981-6.6.config 是 =y，所以每次构建都会动手。24.10 这一支的 argon 是 ucode
+# 移植版 2.4.3（没有 head.ut，整个 <head> 在 header_login.ut 里），走脚本里那条分支。
+# 没补上就 ::error 停建 —— 宁可构建红，也别让「登录页不暴露主机名和版本号」悄悄失效。
+script_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+"$script_dir/argon-login-clean.sh"
