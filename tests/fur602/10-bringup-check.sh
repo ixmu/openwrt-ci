@@ -581,7 +581,7 @@ fi
 # mtk_eth_soc 就每轮现摇一颗本地管理位为 1 的随机 MAC（dmesg 那句 generated random MAC
 # address），eth0 摇了 lan1..lan3 与 br-lan 一起跟着，于是六个有线口共用一颗每轮都变的
 # MAC。主机名反而不受影响：注入的 99_device_hostname 自己去 dd Factory@0x24。已在
-# immortalwrt-24.10 的 target/linux/mediatek/dts/mt7981b-honor-fur-602.dtsi 里补上
+# ixmu/immortalwrt@openwrt-24.10 的 target/linux/mediatek/dts/mt7981b-honor-fur-602.dtsi 里补上
 # macaddr_factory_24（wan）/ macaddr_factory_2a（lan 侧），写法与 mt7981b-cmcc-a10.dtsi
 # 同款。旧镜像上这条判 SKIP 而不是 PASS —— 「没报警」不等于「修好了」。
 #
@@ -604,7 +604,7 @@ eth_macs=$(devq 'for i in eth0 lan1 lan2 lan3 wan br-lan; do
 done')
 n_rand=$(printf '%s\n' "$dmesg_all" | grep -c 'generated random MAC address')
 if [ "$n_mac_cell" = 0 ]; then
-  skip '网卡 MAC 取自 Factory（DTS nvmem cell）' "DTB 里一个带 mac-address 的以太网节点都没有，MAC 仍在每轮重编（实测：$(printf '%s\n' "$eth_macs" | tr '\n' ' ')）。修法：刷含 macaddr_factory_24/_2a 的镜像（immortalwrt-24.10 target/linux/mediatek/dts/mt7981b-honor-fur-602.dtsi），重跑这条会自动变成真判据；在那之前 30 的「MAC 不漂移」会一直 FAIL，属已知问题、不是硬件故障。临时招：fw_setenv ethaddr 08:84:fb:0e:2a:a4（后 4 位取自己机身那颗）"
+  skip '网卡 MAC 取自 Factory（DTS nvmem cell）' "DTB 里一个带 mac-address 的以太网节点都没有，MAC 仍在每轮重编（实测：$(printf '%s\n' "$eth_macs" | tr '\n' ' ')）。修法：刷含 macaddr_factory_24/_2a 的镜像（ixmu/immortalwrt@openwrt-24.10 的 target/linux/mediatek/dts/mt7981b-honor-fur-602.dtsi），重跑这条会自动变成真判据；在那之前 30 的「MAC 不漂移」会一直 FAIL，属已知问题、不是硬件故障。临时招：fw_setenv ethaddr 08:84:fb:0e:2a:a4（后 4 位取自己机身那颗）"
 elif [ ${#wan_mac} -ne 17 ] || [ ${#lan_mac} -ne 17 ]; then
   skip '网卡 MAC 取自 Factory（DTS nvmem cell）' "DTB 里有 $n_mac_cell 个 mac-address 节点，但出厂 MAC 读不全（WAN=[$wan_mac] LAN=[$lan_mac]），没有比对基准。先确认 /proc/mtd 里有 Factory 分区、设备上 dd/hexdump 可用"
 else

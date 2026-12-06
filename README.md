@@ -25,14 +25,17 @@
   的标题固定成 `Enterprise-level network equipment`（不再带主机名和「LuCI」），见
   [CI 构建说明 → 固定行为](#固定行为)。
 - 固件源码：
-  - [ixmu/immortalwrt-24.10](https://github.com/ixmu/immortalwrt-24.10) @ `main` —— MT7981 / FUR-602（内核 6.6，无线走主线 mt76）
+  - [ixmu/immortalwrt](https://github.com/ixmu/immortalwrt) @ `openwrt-24.10` —— MT7981 / FUR-602
+    （内核 6.6，无线走主线 mt76。它就是 immortalwrt/immortalwrt 的 fork，追上游点页面上的 "Sync fork"）
   - [LiBwrt/openwrt-6.x](https://github.com/LiBwrt/openwrt-6.x) @ `25.12-nss` —— IPQ60xx
   - 上游参考：[immortalwrt](https://github.com/immortalwrt/immortalwrt)、云编译写法参考 [haiibo/OpenWrt](https://github.com/haiibo/OpenWrt)
 
 ## HONOR FUR-602 [![](https://img.shields.io/badge/-本机适配说明-FFFFFF.svg)](#honor-fur-602-)
 
 适配的机器是 **HONOR FUR-602**（同一块板子也标为 FUR-603 / XT50 / XU50 / XC50，对应 `DEVICE_ALT0..3`）。
-源码侧的适配在 [ixmu/immortalwrt-24.10](https://github.com/ixmu/immortalwrt-24.10)，本仓库只负责把它编出来。
+源码侧的适配在 [ixmu/immortalwrt](https://github.com/ixmu/immortalwrt) 的 `openwrt-24.10` 分支
+（2026-12-06 从独立仓库 `ixmu/immortalwrt-24.10@main` 整体并过来的，见[历史沿革](#历史沿革-)），
+本仓库只负责把它编出来。
 
 ### 硬件
 
@@ -200,7 +203,7 @@ cd tests/fur602
 
 | 工作流 | 触发 | 源码 / 分支 | 配置文件 | 定制脚本 | Release Tag |
 | :-- | :-- | :-- | :-- | :-- | :-- |
-| `Immortalwrt-MT7981-6.6.yml` | 每天 03:00（Asia/Shanghai）、push、手动 | `ixmu/immortalwrt-24.10` @ `main` | `configs/mt7981-6.6.config` | `scripts/immortalwrt.sh` | `Immortalwrt-MT7981-6.6`（与工作流同名；曾用名 `Immortalwrt-MT7981-5.4`，见[历史沿革](#历史沿革-)） |
+| `Immortalwrt-MT7981-6.6.yml` | 每天 03:00（Asia/Shanghai）、push、手动 | `ixmu/immortalwrt` @ `openwrt-24.10` | `configs/mt7981-6.6.config` | `scripts/immortalwrt.sh` | `Immortalwrt-MT7981-6.6`（与工作流同名；曾用名 `Immortalwrt-MT7981-5.4`，见[历史沿革](#历史沿革-)） |
 | `LiBwrt-IPQ60XX-6.12.yml` | 每天 03:00（Asia/Shanghai）、手动 | `LiBwrt/openwrt-6.x` @ `25.12-nss` | `configs/ipq60xx-6.12.config` | `scripts/libwrt.sh` | `LiBwrt-IPQ60XX-6.12` |
 
 两条工作流都带一个 `repo_branch` 输入：在 **Run workflow** 里填分支名就能临时换源码分支验证，
@@ -317,6 +320,17 @@ cd tests/fur602
   （`Prune Stale Release Assets` 只清同一个 tag 上的残留），本页的下载链接在改名后**第一次成功构建之前**
   会指向一个还不存在的 tag。确认不需要那段历史后，可以在
   [Releases](https://github.com/ixmu/openwrt-ci/releases) 上手动删掉旧 tag 的 Release。
+- **固件源码从 `ixmu/immortalwrt-24.10@main` 迁到 `ixmu/immortalwrt@openwrt-24.10`**（2026-12-06）。
+  原仓库是独立仓库（不是 fork），靠自带的 `.github/workflows/sync-upstream.yml` 每天把上游
+  `openwrt-24.10` merge 进来；新仓库本身就是 ImmortalWrt 的 fork，那 75 行 workflow 一并删掉，
+  追上游改点页面上的 **"Sync fork"**。用它之前确认 fork 的**默认分支**已经设成 `openwrt-24.10`
+  （Settings → Branches）：按钮只处理默认分支，留在 `master` 上就看不到我们这条分支落后了多少。
+  连带影响两条：`SOURCE_REPO` 和 `REPO_BRANCH` 都进了工具链缓存的 mixkey，迁移后的第一次构建
+  会冷启动重编工具链；`SOURCE_REPO` 又是 artifact zip 的名字前缀，于是
+  `immortalwrt-24.10-firmware-*` 变成 `immortalwrt-firmware-*`。镜像文件名不受影响（来自
+  `CONFIG_VERSION_DIST` + `VERSION_NUMBER`，仍是 `immortalwrt-24.10-snapshot-mediatek-filogic-*`），
+  上文[固件产物与文件名](#固件产物与文件名)那串名字照旧。同一批 FUR-602 改动另外以 3 笔签名
+  提交发往上游：<https://github.com/immortalwrt/immortalwrt/pull/2541>。
 - `scripts/ap-lag-probe.sh` 是当时排查「下挂设备连内网其它机器掉线」留下的只读取证脚本
   （七个物理口 MIB 增量、PPE 表项、无线 assoc/deauth 计数、ping 网关，十几秒跑完）。
   现在没有东西调用它，还能手工用：

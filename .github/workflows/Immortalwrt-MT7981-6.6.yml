@@ -36,8 +36,17 @@ permissions:
   contents: write
 
 env:
-  REPO_URL: https://github.com/ixmu/immortalwrt-24.10
-  REPO_BRANCH: main
+  # 2026-12-06：源码从 ixmu/immortalwrt-24.10（独立仓库，靠一条 workflow 每天 merge 上游）
+  # 整体并入 ixmu/immortalwrt 的 openwrt-24.10 分支——那仓库本身就是 immortalwrt/immortalwrt
+  # 的 fork，追上游改点页面上的 "Sync fork"，sync-upstream.yml 已随之删除。
+  # 两处连带影响：① SOURCE_REPO 取自 REPO_URL 最后一段，于是变成 immortalwrt，artifact zip
+  #   的名字前缀跟着变（bin 目录默认不上传，实际受影响的只有 *-firmware-* 那一份）；
+  # ② 工具链缓存 mixkey 同时含 SOURCE_REPO 与 REPO_BRANCH，两个都变了，迁移后的第一次
+  #   构建会冷启动重编工具链。
+  # 镜像文件名不受影响：前缀来自 CONFIG_VERSION_DIST + VERSION_NUMBER，照旧是
+  # immortalwrt-24.10-snapshot-mediatek-filogic-…，刷机路径与文档里的名字都不用改。
+  REPO_URL: https://github.com/ixmu/immortalwrt
+  REPO_BRANCH: openwrt-24.10
   CONFIG_FILE: configs/mt7981-6.6.config
   DIY_SCRIPT: scripts/immortalwrt.sh
   CACHE_TOOLCHAIN: true

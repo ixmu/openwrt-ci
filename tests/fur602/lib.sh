@@ -435,7 +435,7 @@ dev_mac() {
 # mac@0 只有 compatible/fixed-link/name/phy-mode/reg，port@0..3 只有 label/name/reg，
 # __symbols__ 里只有 factory 与 eeprom_factory_0 —— 内核拿不到出厂 MAC，只能每轮现摇
 # 一颗随机 MAC（dmesg 里 mtk_soc_eth ...: generated random MAC address 就是这件事）。
-# 补上 macaddr_factory_24/_2a 之后（见 immortalwrt-24.10
+# 补上 macaddr_factory_24/_2a 之后（见 ixmu/immortalwrt@openwrt-24.10 的
 # target/linux/mediatek/dts/mt7981b-honor-fur-602.dtsi）这条会返回 2 行。
 f602_dt_mac_cells() {
   devq 'B=/sys/firmware/devicetree/base

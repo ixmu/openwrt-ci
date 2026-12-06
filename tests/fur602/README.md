@@ -190,7 +190,7 @@ u-boot env 只有 1 个副本（`uboot-envtools/files/mediatek_filogic` 里
    本地管理位为 1），DTS 不喂 MAC 内核就现摇一颗：`eth0` 摇了 `lan1..lan3` 与 `br-lan`
    跟着一起（DSA 用户口继承 master 的地址），六个有线口共用一颗每轮都变的随机 MAC。
    主机名从来不受影响——注入的 `99_device_hostname` 自己去 `dd Factory@0x24`。
-   * 已修：`immortalwrt-24.10` 的 `target/linux/mediatek/dts/mt7981b-honor-fur-602.dtsi`
+   * 已修：`ixmu/immortalwrt@openwrt-24.10` 的 `target/linux/mediatek/dts/mt7981b-honor-fur-602.dtsi`
      补了 `macaddr_factory_24`（wan，挂在 switch 的 `port@0` 上）与 `macaddr_factory_2a`
      （lan 侧，挂在 `gmac0`/`mac@0` 上）两个 `compatible = "mac-base"` 的 nvmem cell，
      写法与 `mt7981b-cmcc-a10.dtsi` 同款。**刷进含这笔改动的镜像之后重跑 `10`，那条判据
