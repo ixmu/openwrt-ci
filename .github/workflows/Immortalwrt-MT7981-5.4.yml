@@ -429,6 +429,7 @@ jobs:
           **This is OpenWrt Firmware for ${{ env.FIRMWARE_TAG }}**
           ### 📒 固件信息21.02
           - 💻 这是 ${{ env.FIRMWARE_TAG }} 平台使用的 OpenWrt 固件
+          - 🧹 本 Release 只保留**本次**编出的镜像：每次发版后会清理同一 tag 上的历史残留（换过机型留下的 360-t7 之类就是这么来的），清理失败只警告不判红
           - ⚽ 固件源码: ${{ env.REPO_URL }}
           - 💝 源码分支: ${{ env.REPO_BRANCH }}
           - 🔑 默认密码: password
@@ -439,13 +440,26 @@ jobs:
             uci set network.lan.ipaddr='192.168.1.1'
             uci set network.lan.netmask='255.255.255.0'
             uci -q delete dhcp.lan.ignore
-            uci -q delete dhcp.lan.authoritative
-            uci set network.@switch_vlan[0].ports='1 2 3 6t'   # 另一条 VLAN 补回 '0 6t'
-            uci set network.@device[0].ports='eth0.1'          # 需要 WAN 时把 eth0.2 挂回 wan
-            uci commit network dhcp
-            /etc/init.d/network restart
+            uci -q delete dhcp.lan.authoritative          # 清掉可能写错位置的旧选项
+            uci -q set 'dhcp.@dnsmasq[0].authoritative=1' # 出厂的权威 DHCP 恢复原样
+            uci set network.@switch_vlan[0].ports='1 2 3 6t'   # 四口拆回两条 VLAN
+            uci set network.@switch_vlan[1].ports='0 6t'        # 出厂 WAN 口(port0)单独一条
+            uci set network.wan=interface
+            uci set network.wan.device='eth0.2'                # 手工软桥过的老配置先把它从 br-lan 摘掉:
+            uci set network.wan.proto='dhcp'                   #   uci -q del_list network.@device[0].ports=eth0.2
+            uci add firewall forwarding >/dev/null              # 重建 lan→wan 转发（zone 和 src='wan' 规则都留着了）
+            uci set firewall.@forwarding[-1].src='lan'
+            uci set firewall.@forwarding[-1].dest='wan'
+            uci commit network dhcp firewall
+            /etc/init.d/network restart                        # wifi reload 拉不起 ra0/rax0，稳妥点直接 reboot
             ```
           - 🚫 IPv6 ULA: 默认已禁用，不生成 `fdXX::/48`（sysupgrade 遗留的旧前缀也会被清掉）
+          - 🚫 硬件转发: PPE 硬件 NAT 的 netfilter hook（`/etc/config/mtkhqos` 的 `option hnat`）出厂从 `1` 改成 `0`，穿过本机的帧不再被 PPE 改写。这两层加速（PPE hook、无线驱动侧 `WHNAT`）都按「本机是网关、穿过本机的帧是 NAT 过的」这套语义工作：驱动 probe 时打的是 `wan = eth0.2 / lan = eth0 / ppd = eth0.1`，而纯 AP 形态下 `eth0.2` 这块网卡已经不存在了，出口判断只能按预设猜。A/B 实测 hook 开与关对本机 HTTP 吞吐没有区别（禁用 922/937/935、启用 935/933/936 Mbit/s，32MB 文件），关它换不来收益也没有代价，却正好是唯一会改写「穿过本机」的帧的一层 —— 真机「下挂设备连内网其它机器很快掉线」的第一嫌疑；真机已验：出厂 `hnat=0` 之后 `hook_toggle` 为 `disabled`、PPE 绑定表 `BIND cnt = 0`。想开回来：
+            ```sh
+            uci set mtkhqos.global.hnat='1' && uci commit mtkhqos
+            /etc/init.d/mtkhqos restart          # 重启后仍然生效
+            ```
+            驱动侧的 `WHNAT` 这一版**保留**（`CONFIG_MTK_WHNAT_SUPPORT=m` 没动）：它只有编译期一个入口（`.dat` 里改 `WHNAT=0` 会被驱动开机写回 `1`，`iwpriv ra0 set WHNAT=0` 直接 `Invalid argument`，真机都验过），而 `config.in` 里 `MTK_WARP_V2` 依赖它，一关就把 MT7981 无线的 DMA 通道 `CONFIG_MTK_WARP_V2=y` 一起丢掉，后果未实测。复现卡顿时先就地取证：`wget -qO- https://raw.githubusercontent.com/ixmu/openwrt-ci/main/scripts/ap-lag-probe.sh | sh`（只读脚本，十几秒跑完，把输出贴回来即可）
           ### 🧊 固件版本
           - 固件内核版本：${{ env.VERSION_KERNEL }}
           - 已校验固件组件：${{ env.RELEASE_PACKAGES_INFO }}

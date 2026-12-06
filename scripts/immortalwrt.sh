@@ -247,8 +247,9 @@ exit 0
 CUD
 chmod 755 "$hostdir/99_clear_ula_prefix"
 
-# 软件 QoS（SQM/CAKE）和软件 flow offload 已经从配置里拆掉，MT7981 的转发交给它自己的
-# PPE（硬件 NAT，kmod-mediatek_hnat）；限速也不再靠 CAKE，要不要整形见下面那段说明。
+# 软件 QoS（SQM/CAKE）和软件 flow offload 已经从配置里拆掉，限速也不再靠 CAKE；
+# MT7981 的转发原来是交给它自己的 PPE（硬件 NAT，kmod-mediatek_hnat），出厂 hnat=1，
+# 现在也一起关了（原因见下面「出厂 hnat 从 1 改成 0」那一段）。
 # 驱动里 hook_toggle（硬件 NAT）和 qos_toggle（硬件 QoS）默认都是 0，真正的开关由
 # mtkhqos_util 的 /sbin/mtkhqos 在开机时按 /etc/config/mtkhqos 往 /sys/kernel/debug/hnat/*
 # 里写，所以「想改出厂默认」就是改这份随包配置 —— 和上面改 config_generate 同一种做法。
@@ -262,15 +263,27 @@ chmod 755 "$hostdir/99_clear_ula_prefix"
 # （config_get hqos global hqos 0），于是永远查不到：option hqos、option schX_* 全部作废，
 # 各选项只能吃到脚本里的兜底默认（hnat=1、hqos=0），连 `uci set mtkhqos.global.hqos=1`
 # 都只会回一句 Invalid argument（真机 2026-12-05 实测）。所以这里只把段声明改成具名的
-# `config global 'global'`，一个值都不动，包自带的 hnat=1 / hqos=0 原样保留。
+# `config global 'global'`；值只动一个 —— `option hnat` 从 `1` 改成 `0`（原因见下面那一段），
+# hqos/schX_* 这些照包自带的 0 原样保留。
 #
 # 出厂为什么留 hqos=0：早先那次「默认打开硬件整形」的改写其实是空操作（原因如上），这次
 # 修好段名后重新判断一遍，结论还是不开 —— /sbin/mtkhqos 走 hqos=1 分支时会顺手
 # `echo 1 > /proc/sys/net/bridge/bridge-nf-call-iptables`（它要靠 iptables 打 mark 才能把帧
 # 分进 16 个 txq），对 br-lan 上挂着 eth0.1/eth0.2/ra0/rax0 的纯桥 AP 等于每帧桥接流量都
 # 要再进一遍 iptables；qdma_schX 还会拿 schX_bw 当上限压住端口带宽（单位 Kbps，填线速等于
-# 没限速）。硬件 NAT 是白捡的（PPE 代抄转发，桥接流量真的会进 PPE 绑定表），硬件整形是主动
-# 限速，AP 上一般不想要，所以保持关；要整形的人按 README 里那两行 uci 打开就行。
+# 没限速）。硬件整形是主动限速，AP 上一般不想要，所以保持关；要整形的人按 README 里那两行
+# uci 打开就行。
+#
+# 出厂 hnat 从 1 改成 0（真机 10.0.0.75，2026-12-06 实测）。原先的判断是「硬件 NAT 是
+# 白捡的：PPE 代抄转发，桥接流量真的会进绑定表」，改成纯 AP 之后复查一遍，这个判断错了：
+# 驱动 probe 时打的是 `wan = eth0.2 / lan = eth0 / ppd = eth0.1`，单 VLAN 之后 eth0.2 根本
+# 没有这块网卡，PPE 的出口判断只能靠猜；`hnat roaming work enable` 只照顾 STA 换绑，管不到
+# 这种情况。开与关对本机 HTTP 吞吐 A/B 无差别（禁用 922/937/935，启用 935/933/936 Mbit/s，
+# 32MB 文件），也就是说它换不来任何收益，却正好是唯一会改写「穿过本机」的帧的那一层。
+# 关掉之后真机确认 `hook_toggle` = disabled、`hnat_entry` 的 BIND cnt = 0、
+# `all_entry` 里只剩本机 DNS/SSH 两条且都是 UNBIND。
+# 还是老办法：改随包配置只动镜像里那份出厂默认，sysupgrade 会当 conffile 保留用户改过的值；
+# 恢复就 `uci set mtkhqos.global.hnat='1' && uci commit mtkhqos && /etc/init.d/mtkhqos restart`。
 hqos_cfg=package/mtk/applications/mtkhqos_util/files/mtkhqos.config
 if [ ! -f "$hqos_cfg" ]; then
 	# 包被上游挪走属于「知道就行」：固件照样能跑，只是维持上游那个「option 读不到、
@@ -291,6 +304,20 @@ else
 			exit 1
 		}
 	}
+	# 出厂关掉硬件 NAT 的 netfilter hook。同样只认行的形状：已经是 0 就什么都不做
+	# （脚本手工重跑、CI 复用工作区），一个 hnat 选项都没有说明上游又改了写法。
+	if grep -qE "^[[:space:]]*option[[:space:]]+hnat[[:space:]]+0([[:space:]]|$)" "$hqos_cfg"; then
+		:
+	elif grep -qE "^[[:space:]]*option[[:space:]]+hnat[[:space:]]+1([[:space:]]|$)" "$hqos_cfg"; then
+		sed -i -E 's/^([[:space:]]*option[[:space:]]+hnat[[:space:]]+)1([[:space:]]*$)/\10\2/' "$hqos_cfg"
+		grep -qE "^[[:space:]]*option[[:space:]]+hnat[[:space:]]+0([[:space:]]|$)" "$hqos_cfg" || {
+			echo "::error title=出厂硬件 NAT 未关闭::$hqos_cfg 里 option hnat 没能改成 0" >&2
+			exit 1
+		}
+	else
+		echo "::error title=出厂硬件 NAT 未关闭::$hqos_cfg 里找不到预期的 option hnat，上游写法可能变了，请同步更新 scripts/immortalwrt.sh" >&2
+		exit 1
+	fi
 fi
 
 # sqm-scripts 的 /etc/config/sqm 会被 sysupgrade 当成旧包的 conffile 保留下来，插件
@@ -345,7 +372,8 @@ cat > "$hostdir/99_net_ap_mode" <<'NAM'
 #   1) 本机 dnsmasq 是 authoritative 的 DHCP 服务器。接进现有内网就多出一个野 DHCP，
 #      客户端可能拿到和内网不通的地址（真机首次开机就把笔记本发成了 192.168.1.161，
 #      12 小时租期，见设备上的 /tmp/dhcp.leases），症状正是「过这台设备的设备连内网
-#      其他机器很快掉线」。→ lan 改成 DHCP 客户端，本机 DHCP 关掉。
+#      其他机器很快掉线」。→ lan 改成 DHCP 客户端，本机 DHCP 关掉（ignore='1'），
+#      dnsmasq 主段的 authoritative 也一并拍成 0。
 #   2) mt7981 的出厂布局是 vlan1 = lan1/2/3 + CPU(tag)、vlan2 = wan + CPU(tag)，两条
 #      VLAN 各带一个 untagged 的 CPU 成员。想让四个口之间纯交换，就得把 eth0.1 和
 #      eth0.2 一起软桥进 br-lan（LuCI 里把 WAN 口也勾进 lan 就是这个效果），此后每个
@@ -594,7 +622,19 @@ if [ -n "$absorb_wan" ]; then
 fi
 
 $UCI set dhcp.lan.ignore='1'
-$UCI set dhcp.lan.authoritative='0'
+# authoritative 是 dnsmasq 主段（config dnsmasq）的选项，不是 lan 这个接口段的：
+# dnsmasq.init 里它是 `append_bool "$cfg" authoritative "--dhcp-authoritative"`，
+# 和 domainneeded / readethers 同一层。写成 dhcp.lan.authoritative 只会落进
+# config lan 'lan'，dnsmasq 不读它（真机 10.0.0.75 核对过：主段仍是
+# authoritative='1'，接口段里根本没这个选项）。ignore='1' 之后本机没有地址池、
+# 也不监听 UDP/67（实测 br-lan 上 25 秒抓包 0 个 DHCP 报文），这一条只是防着将来
+# 有人给 lan 加回地址池时又变回权威 DHCP 服务器。
+$UCI -q delete dhcp.lan.authoritative
+i=0
+while $UCI -q show "dhcp.@dnsmasq[$i]" >/dev/null 2>&1; do
+	$UCI -q set "dhcp.@dnsmasq[$i].authoritative=0"
+	i=$((i+1))
+done
 
 $UCI commit network
 $UCI commit dhcp
@@ -605,6 +645,10 @@ say "单 VLAN 已生效：vlan $primary_vid ports='$ports_new'，br-lan 成员='
 # 读回确认，没改成功就返回非 0：uci-defaults 只有拿到 0 才删脚本，下次开机会再试一遍
 [ "$($UCI -q get network.lan.proto)" = "dhcp" ] || exit 1
 [ "$($UCI -q get dhcp.lan.ignore)" = "1" ] || exit 1
+# 主段还在、且仍然是 authoritative='1' 就是没改成功（没有 dnsmasq 段时跳过这一条）
+if $UCI -q show "dhcp.@dnsmasq[0]" >/dev/null 2>&1; then
+	[ "$($UCI -q get "dhcp.@dnsmasq[0].authoritative")" != "1" ] || exit 1
+fi
 exit 0
 NAM
 chmod 755 "$hostdir/99_net_ap_mode"
