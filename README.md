@@ -44,7 +44,10 @@
 | 指示灯 | `green:status`（gpio8）、`red:status`（gpio13），boot/failsafe/running/upgrade 走 DT 别名，无需 `01_leds` 条目 | `gpio-leds`、`aliases` |
 
 出厂网络划分走 `board.d/02_network` 的 `ucidef_set_interfaces_lan_wan "lan1 lan2 lan3" wan`：
-`wan = eth0.2`、`lan = br-lan`（`eth0.1` + `lan1/lan2/lan3`），`lan` 静态 `192.168.1.1`，DHCP/DNS 默认开启。
+`wan` 是 DSA 逻辑口（对应 `&switch` 的 `port@0`），`lan` 是 `br-lan`，成员 `lan1 lan2 lan3`
+（分别是 `port@3`、`port@2`、`port@1`），`lan` 静态 `192.168.1.1`，DHCP/DNS 默认开启。
+24.10 走的是内核 DSA：交换机每个端口都是一个独立 netdev，**口名与 hanwckf 那套 5.4 老固件
+（`swconfig` + CPU 口上的 VLAN 子接口）完全不同**，老脚本和 LuCI 里的口名都要按新写法换。
 
 ### 两种 Flash 布局
 
@@ -83,9 +86,9 @@ expand 布局把 `Tracebak` 和 `foxfs` 并进 `ubi`：卷长 `0x7200000` = 114 
 所以镜像名带版本前缀（`include/image.mk` 的 `IMG_PREFIX`）：
 
 ```
-immortalwrt-24.10-snapshot-r<rev>-<sha>-mediatek-filogic-honor_fur-602-factory.bin
+immortalwrt-24.10-snapshot-r<rev>-<sha>-mediatek-filogic-honor_fur-602-squashfs-factory.bin
 immortalwrt-24.10-snapshot-r<rev>-<sha>-mediatek-filogic-honor_fur-602-squashfs-sysupgrade.bin
-immortalwrt-24.10-snapshot-r<rev>-<sha>-mediatek-filogic-honor_fur-602-expand-factory.bin
+immortalwrt-24.10-snapshot-r<rev>-<sha>-mediatek-filogic-honor_fur-602-expand-squashfs-factory.bin
 immortalwrt-24.10-snapshot-r<rev>-<sha>-mediatek-filogic-honor_fur-602-expand-squashfs-sysupgrade.bin
 ```
 
@@ -115,12 +118,15 @@ MAC 没法编译进镜像，所以 `scripts/immortalwrt.sh` 往源码树塞一�
   内核因此拿不到出厂 MAC，只好给交换机 CPU 口 `eth0` 再摇一个
   （`dmesg: generated random MAC address …`）—— `eth0` 的 MAC **每次开机都不同**。
   上一版按「物理 LAN 口」取的就是它，结果后缀跟着重启一起变（真机一度叫 `Air-1784`）。
-- 而 `board.d/02_network` 的 `mediatek_setup_macs()` 是从 `Factory` 分区读出厂 MAC、用
-  `ucidef_set_interface_macaddr` 写死进 `network.@device[N].macaddr` 的
-  （真机 fur-602：`eth0.1` = `Factory@0x2a` = `08:84:fb:0e:2a:a3`，
-  `eth0.2` = `Factory@0x24` = `08:84:fb:0e:2a:a4`，后缀即 `2AA4`）。
-  VLAN 口的 MAC 既稳定又每台独有，取 WAN 侧顺带绕开了随机 MAC 这个坑。
-  机身铭牌和网管台账上登记的也是 WAN 侧 MAC。
+- 出厂 MAC 就躺在 `Factory` 分区里：WAN 侧 `Factory@0x24` = `08:84:fb:0e:2a:a4`（后缀即 `2AA4`），
+  LAN 侧 `Factory@0x2a` = `08:84:fb:0e:2a:a3`，两者都是烧死的、稳定且每台独有，取 WAN 侧顺带
+  绕开了随机 MAC 这个坑；机身铭牌和网管台账上登记的也是 WAN 侧 MAC。
+- 但要说明：`board.d/02_network` 的 `mediatek_setup_macs()` 里**并没有 fur-602 分支**
+  （那个 case 只覆盖 acer/h3c/qihoo/xiaomi 等几家），DTS 的交换端口也没写 MAC 的 nvmem cell
+  （整机只有 `label-mac-device = &gmac0;`），所以 fur-602 首次开机时 `network.@device` 里
+  压根没有 `macaddr` 可抄。上面取值顺序的第 1、2 级在这块板上必然落空，**实际生效的是第 3 级**
+  —— 直接 `mtd_get_mac_binary Factory 0x24`。前两级留着，是为了兼容哪天 DTS 补上 nvmem cell、
+  或者用户自己给 `wan` 段写了 `macaddr` 的情况。
 
 取值顺序（可信度从高到低，前一级落空才走下一级）：
 
@@ -137,6 +143,30 @@ MAC 没法编译进镜像，所以 `scripts/immortalwrt.sh` 往源码树塞一�
 `AP-<本机后缀>`（前缀早期是 `AP-`）、以及 `Air-<四位十六进制>`（上一批镜像用随机的 `eth0` 算过后缀，
 必须允许覆盖）。形状对不上的一律视为用户自己起的名字，不动。全部落空时脚本返回非 0，
 uci-defaults 文件被留下，下次开机再试。
+
+### 真机验收与取证（tests/fur602）
+
+编译通过不等于刷进去能跑。`tests/fur602/` 是一整套跑在编译机上、通过 ssh 操作设备的验收工装，
+设备端什么都不用装，细节见 [tests/fur602/README.md](tests/fur602/README.md)。一分钟流程：
+
+```bash
+cd tests/fur602
+./50-fetch-firmware.sh --assets        # 从 Release 取本次产物（带 sha256 强制校验）
+./00-access.sh --lan-side --test      # 认设备（OUI 08:84:fb）+ 打通 ssh
+./20-evidence.sh --label 刷前          # 老固件先留一份底；u-boot env 也要备份
+# ……刷机……
+./10-bringup-check.sh --expect default # 12 组、110 余条判据，FAIL 数即退出码
+./20-evidence.sh --label 刷后          # 42 项原始证据，脱敏后打 tar
+./30-reboot-matrix.sh 3                # 反复重启查 MAC/主机名漂移、uci-defaults 残留
+./90-selftest.sh                       # 不上真机也能跑：假根 + 命令桩自测这套脚本本身
+```
+
+- 刷机口接 WAN 还是 LAN 都行，但 24.10 的 firewall4 在 wan 区 `input` 默认 REJECT，
+  **dropbear 只听 lan 侧**，直连 WAN 口 ssh 不进去（详见工装 README §0）。
+- 两套布局要分别验：`--expect default` / `--expect expand`；`40-layout-switch.sh` 负责切布局
+  和 env 备份/恢复（u-boot env 只有 1 个副本，写坏了没得回退）。
+- 刷完必然看到的 4 条行为变化（443 不听、`br-lan` 的 MAC 每次开机漂移、口名换 DSA、
+  `mtd_layout_label` 出厂未设即 default）列在工装 README §6，不是 bug。
 
 ### 中文与运维组件
 
