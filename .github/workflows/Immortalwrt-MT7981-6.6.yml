@@ -13,8 +13,8 @@ on:
       - main
     # 只让影响编译结果的文件变动触发构建，改文档不会白烧一次数小时的构建
     paths:
-      - .github/workflows/Immortalwrt-MT7981-5.4.yml
-      - configs/mt7981-5.4.config
+      - .github/workflows/Immortalwrt-MT7981-6.6.yml
+      - configs/mt7981-6.6.config
       - scripts/immortalwrt.sh
       # diy 脚本会调用同目录的 argon 登录页补丁，改它们同样影响编译产物
       - scripts/argon-huawei-login.sh
@@ -26,7 +26,7 @@ on:
 
 # 同一固件的构建排队执行：定时任务与 push 同时触发时不会并行抢占 runner，也不会互相覆盖 Release
 concurrency:
-  group: build-immortalwrt-mt7981-5.4
+  group: build-immortalwrt-mt7981-6.6
   cancel-in-progress: false
 
 # 发布 Release 需要写权限；显式声明，避免仓库默认令牌权限被改成只读时最后一步才失败
@@ -425,7 +425,7 @@ jobs:
         artifacts: ${{ env.FIRMWARE_PATH }}/*
         body: |
           **This is OpenWrt Firmware for ${{ env.FIRMWARE_TAG }}**
-          ### 📒 固件信息21.02
+          ### 📒 固件信息24.10
           - 💻 这是 ${{ env.FIRMWARE_TAG }} 平台使用的 OpenWrt 固件
           - 🧹 本 Release 只保留**本次**编出的镜像：每次发版后会清理同一 tag 上的历史残留（换过机型留下的 360-t7 之类就是这么来的），清理失败只警告不判红
           - ⚽ 固件源码: ${{ env.REPO_URL }}
