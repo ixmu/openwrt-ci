@@ -79,11 +79,15 @@ k layout_env "$(fw_printenv mtd_layout_label 2>/dev/null | cut -d= -f2-)"
 k env_ethaddr "$(fw_printenv ethaddr 2>/dev/null | cut -d= -f2-)"
 fi=$(grep -m1 '"Factory"' /proc/mtd 2>/dev/null | cut -d: -f1 | sed 's/^mtd//')
 k factory_mac "$(dd if=/dev/mtd$fi bs=1 skip=36 count=6 2>/dev/null | hexdump -v -e '1/1 "%02x"' | sed 's/../&:/g; s/:$//')"
-for m in eth0 wan br-lan lan1 wlan0; do
+# 接口名按 24.10 的 DSA + mac80211 现实来：wan/lan1..lan3 是 dsa 用户口（没有 eth0.1
+# 这种子接口），AP 网卡叫 phy0-ap0/phy1-ap0（不是老固件那套 wlan0/wlan1）。真机
+# r0-84a5225 上 /sys/class/net 里压根没有 wlan0，老写法那条 k 一行都不输出，于是
+# 汇总表里 mac_wlan0 永远是 unknown、wlan_ifaces 永远是 0——看着像「无线没起来」。
+for m in eth0 wan br-lan lan1 lan2 lan3 phy0-ap0 phy1-ap0; do
   if [ -e "/sys/class/net/$m/address" ]; then k "mac_$m" "$(cat /sys/class/net/$m/address)"; fi
 done
 k wiphy "$(ls /sys/class/ieee80211 2>/dev/null | wc -l | tr -d ' ')"
-k wlan_ifaces "$(ls -d /sys/class/net/wl* 2>/dev/null | wc -l | tr -d ' ')"
+k wlan_ifaces "$(ls -d /sys/class/net/wl* /sys/class/net/phy*-ap* 2>/dev/null | grep -c .)"
 k ubi_bytes "$(awk '/"ubi"/ {print $2}' /proc/mtd 2>/dev/null | head -n1)"
 k mtd_n "$(grep -c '^mtd[0-9]' /proc/mtd 2>/dev/null)"
 # 别取第一条 /：真机 squashfs 那条 ro 排在 overlay 那条 rw 前面，取首行永远判成 ro。
@@ -133,16 +137,17 @@ g() {   # g <轮号> <键> -> 值（取不到就 unknown，别让后面算式炸
   printf '%s\n' "${v:-unknown}"
 }
 row() {   # row <轮号>
-  printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
+  printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
     "$1" "$(date -u +%FT%TZ)" "$(g "$1" uptime)" "$(g "$1" boot_id)" "$(g "$1" host)" \
     "$(g "$1" layout_env)" "$(g "$1" ubi_bytes)" "$(g "$1" mac_br-lan)" "$(g "$1" mac_wan)" \
-    "$(g "$1" mac_wlan0)" "$(g "$1" wiphy)" "$(g "$1" svcs_running)" "$(g "$1" https)" \
+    "$(g "$1" mac_phy0-ap0)" "$(g "$1" mac_phy1-ap0)" \
+    "$(g "$1" wiphy)" "$(g "$1" svcs_running)" "$(g "$1" https)" \
     "$(g "$1" udef_present)" "$(g "$1" mem_avail)" "$(g "$1" dmesg_hits)" "$(g "$1" root_ro)" \
     >> "$TSV"
 }
 
 if [ ! -s "$TSV" ]; then
-  printf 'round\tts_utc\tuptime_s\tboot_id\thost\tlayout_env\tubi_bytes\tmac_br-lan\tmac_wan\tmac_wlan0\twiphy\tsvcs\thttps\tudef\tmem_avail_kb\tdmesg_hits\troot_ro\n' > "$TSV"
+  printf 'round\tts_utc\tuptime_s\tboot_id\thost\tlayout_env\tubi_bytes\tmac_br-lan\tmac_wan\tmac_phy0-ap0\tmac_phy1-ap0\twiphy\tsvcs\thttps\tudef\tmem_avail_kb\tdmesg_hits\troot_ro\n' > "$TSV"
 fi
 printf '\n重启矩阵：%s 轮，每轮静置 %ss，SSH 等待上限 %ss，快照目录 %s\n' "$COUNT" "$SETTLE" "$WAIT" "$OUTD"
 
@@ -152,7 +157,8 @@ base_https=$(g 0 https); base_svcs=$(g 0 svcs_running)
 base_mem=$(g 0 mem_avail); base_hits=$(g 0 dmesg_hits)
 section '第 0 轮基线（INFO）'
 for key in host board model compat layout_env factory_mac env_ethaddr mac_eth0 mac_wan \
-           mac_br-lan mac_wlan0 ubi_bytes mtd_n http https udef_present root_ro; do
+           mac_br-lan mac_lan1 mac_lan2 mac_lan3 mac_phy0-ap0 mac_phy1-ap0 wlan_ifaces \
+           ubi_bytes mtd_n http https udef_present root_ro; do
   note "基线 $key" "$(g 0 "$key")"
 done
 row 0
@@ -170,6 +176,10 @@ while [ "$i" -le "$COUNT" ]; do
     # 后台化 + 关掉 fd：否则 ssh 一直等管道关闭，reboot 把网络抽走之后就永久挂在那儿
     dev 'sync; ( sleep 1; reboot ) >/dev/null 2>&1 &' >/dev/null 2>&1 || true
     printf '  已下发 reboot，静置 %ss……\n' "$SETTLE"
+    # 下发成功就把复用的 master 关掉（lib.sh 默认开）。设备重启后那条通道要么被 RST、
+    # 要么超时才发现对端没了，全看运气；套接字留在盘上的话，下面「先等它真的下去」
+    # 那一步会从旧 master 里拿到 __up__，把「这一轮真的重启了」判成上一轮的启动。
+    _fur602_cm_stop
     sleep "$SETTLE"
     # 先等它真的下去（probe 失败），再等它上来。反过来的话，reboot 还没生效就被
     # 「还连得上」骗过去，抓到的其实是重启前的快照。

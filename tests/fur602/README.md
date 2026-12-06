@@ -9,7 +9,7 @@ CI 编出来的只是「看起来能刷」的镜像。这个目录负责回答�
 
 ```
 00-access.sh        找设备 + 打通 ssh（会动本机网卡，--down 可撤销）
-10-bringup-check.sh 首次开机验收：12 组（11 组计分 + 1 组只出 INFO）、110 余条判据，FAIL 数即退出码
+10-bringup-check.sh 首次开机验收：12 组（11 组计分 + 1 组只出 INFO）、130 余条判据，FAIL 数即退出码
 20-evidence.sh      一次性抓 42 项原始证据，脱敏后打 tar（贴 issue 用）
 30-reboot-matrix.sh 反复重启做差分：MAC/主机名漂移、uci-defaults 残留、overlay 劣化
 40-layout-switch.sh 双布局取证 + 改 mtd_layout_label + env 备份/恢复
@@ -56,6 +56,22 @@ cd tests/fur602
 `10` 的退出码就是 FAIL 条数（`echo $?`），非 0 不代表脚本坏了，代表有判据没过；
 每条 FAIL 的详情里都写了下一步动作。
 
+**为什么所有脚本默认开 ssh 连接复用。** 真机的 `log_size=128`（`logread -l` 的上限，环形缓冲
+平时一直是满的），一次 `10` 全量判据要往设备上发 150 来条命令。同一台 FUR-602、同一份判据、
+只改 `FUR602_CONTROLMASTER` 做 A/B：
+
+| 复用 | 一轮 `10` 之后系统日志新增 | 内容 |
+| :-- | :-- | :-- |
+| 关 | **450 行** | 全是 dropbear 的 `Child connection` / `Auth succeeded` / `Exit (root)`（每连接 3 行 × 约 150 次握手），`mt7990`/`ubi` 那几行整段被挤出去 |
+| 开 | **8 行** | 这 8 行还是本次测量自己那两次 `logread` 快照连接留下的，判据本身一行没多 |
+
+开了复用就是**一条连接**：握手一次、日志零条，`30` 的每轮差分也更接近同时刻快照。
+套接字落在 `$TMPDIR/fur602-cm-%C`，`lib.sh` 在 trap 里 `-O exit` 关干净（跑完
+`ls /tmp/fur602-cm-*` 应该是空的；曾经因为 `F602_CM_ON` 被赋成数组长度而不是 0/1，
+这条守卫永不成立，跑完/master 还挂着——`90` 阶段 2 的 `ssh argv` 用例现在钉住了它）。
+`30` 下发 `reboot` 之后也会强制关一次：陈旧 master 会让「等设备回来」从上一轮那条还没死的
+通道里拿到 `__up__`，把「这一轮真的重启了」钉死在旧启动上。不想复用：`FUR602_CONTROLMASTER=0`。
+
 ---
 
 ## 2. 刷机与两种 Flash 布局
@@ -96,15 +112,15 @@ U-Boot 用 **hanwckf/bl-mt798x**，靠环境变量 `mtd_layout_label` 决定下�
 | 分组 | 抓什么 | 期望值从哪来 |
 | :-- | :-- | :-- |
 | 设备概况（INFO） | `uptime`、`uname -a`、内存/核数、SoC 温度 | 只出 INFO 不判分，`--only` 对它无效；「温度」为空说明 sysfs 路径没读到 |
-| 身份与来源 | 发行版/版本/内核 `uname -n` | 主机名 = 现场读 `Factory@0x24` 那颗 WAN 出厂 MAC 的后 4 位（`Air-XXXX`），与机身铭牌、刷机前 LuCI 标题三方对齐 |
+| 身份与来源 | 发行版/版本/内核 `uname -n` | 主机名 = 现场读 `Factory@0x24` 那颗 WAN 出厂 MAC 的后 4 位（`AirE-XXXX`），与机身铭牌、刷机前 LuCI 标题三方对齐 |
 | 双布局自洽 | env 标签、DTB compatible、`/proc/mtd`、`ubinfo`、`/tmp/sysinfo/board_name` | 五处独立取证再交叉比对，任何一处对不上都会指名是哪处 |
 | 出厂分区表 | 8/6 个分区的名字、偏移、大小、RO 位 | 偏移优先取 DTB 节点名 `partition@<hex>`（`/proc/mtd` 本身没有偏移列） |
 | UBI 与 overlay | 三个卷、`/overlay` 是否 rw | LEB = PEB − 2×page = 126976（`filogic.mk`：128 KiB 擦块 / 2048 page） |
 | 软件包名单 | 关键包是否真装进镜像 | 直接读 `.github/workflows/Immortalwrt-MT7981-6.6.yml` 的 `RELEASE_CHECK_PACKAGES`，与 CI 那道校验共用一个来源 |
 | 无线 | wiphy 数、AP 数、SSID/信道/频段、Factory 里的 EEPROM 是否非全零 | EEPROM 由 DTS nvmem cell 读，`mt76` 不需要厂商 wapp |
-| 网络 | `br-lan` 成员、lan/wan 设备、地址、DNS、firewall4 规则集 | 24.10 是 DSA：`br-lan` = `lan1 lan2 lan3`，`wan` 是独立 DSA 口 |
+| 网络 | `br-lan` 成员、lan/wan 设备、**六个有线口 MAC 的来源**、地址、DNS、firewall4 规则集 | 24.10 是 DSA：`br-lan` = `lan1 lan2 lan3`，`wan` 是独立 DSA 口。MAC 逐口比对 `Factory@0x2a`（lan 侧）/`@0x24`（wan）+ 本地管理位必须为 0 + dmesg 里 `generated random MAC address` 必须 0 条；DTB 里没有 `mac-address` nvmem cell 时判 `SKIP`（见 §6 第 2 条） |
 | LuCI 中文与时区 | zh-cn `.lmo`、`luci.main.lang=auto`、`Asia/Shanghai`/`CST-8` | `default-settings-chn` + `zoneinfo-asia` + `luci-i18n-base-zh-cn` |
-| HTTPS | 自签证书、`listen_http(s)`、编译机 curl 设备 80/443 | 443 出厂不听 → 判 `SKIP` 而不是 FAIL（见 §6） |
+| HTTPS / LuCI 通不通 | 自签证书、`listen_http(s)`、**设备本机**用 BusyBox `nc` 自探 `127.0.0.1:80` 的 CGI 与静态资源、编译机 curl 443 | 443 出厂不听 → 判 `SKIP` 而不是 FAIL（见 §6）。HTTP 侧不从编译机 curl：镜像里没编 `curl`，而 `uclient-fetch` 会把 4xx 连状态码一起吞掉；`403 + x-luci-login-required` 才是 LuCI 26.x（ucode CGI）未登录访问受保护页的正确形态，等价于旧版的 302 到登录页 |
 | 服务与日志 | 8 个 init 服务 running、dmesg 致命关键字、logread 量 | — |
 | 设备工具清单 | 设备上有哪些/没有哪些命令 | 提前把 `curl`/`tcpdump`/`jq` 这些没编进去的列出来，免得判据拿它们赌运气 |
 
@@ -113,7 +129,7 @@ U-Boot 用 **hanwckf/bl-mt798x**，靠环境变量 `mtd_layout_label` 决定下�
 ./10-bringup-check.sh --only 分区,中文     # 只记账带这些字的条目（注意：--only 过滤的是输出与
                                           # 计数，分组里的命令照样发到设备上）
 ./10-bringup-check.sh --expect expand     # 本次刷的是大分区版（等价 FUR602_EXPECT_LAYOUT）
-FUR602_EXPECT_HOST=Air-1234 ./10-bringup-check.sh   # 覆盖期望主机名
+FUR602_EXPECT_HOST=AirE-1234 ./10-bringup-check.sh   # 覆盖期望主机名
 ```
 
 `--expect` 默认 `auto`：认设备自己是什么就是什么，但仍要求五处证据自相一致。
@@ -142,8 +158,13 @@ FUR602_EXPECT_HOST=Air-1234 ./10-bringup-check.sh   # 覆盖期望主机名
 ./30-reboot-matrix.sh --no-reboot             # 只抓一次快照，先看字段长什么样
 ```
 每轮快照落在 `~/fur602-results/reboot-matrix/round-N.env`，汇总表 `reboot-matrix.tsv`
-（`column -t -s'\t'` 看）。它专抓三类问题：主机名/MAC 跨重启漂移、uci-defaults 没自删、
-overlay 与可用内存逐轮劣化。相关环境变量：`FUR602_REBOOT_SETTLE`（默认 30s）、
+（`column -t -s'\t'` 看，表头 18 列：`round/ts_utc/uptime_s/boot_id/host/layout_env/ubi_bytes/
+mac_br-lan/mac_wan/mac_phy0-ap0/mac_phy1-ap0/wiphy/svcs/https/udef/mem_avail_kb/dmesg_hits/root_ro`）。
+它专抓三类问题：主机名/MAC 跨重启漂移、uci-defaults 没自删、
+overlay 与可用内存逐轮劣化。AP 口名按 24.10 的现实取 `phy0-ap0`/`phy1-ap0`（老固件那对
+`wlan0`/`wlan1` 在这块板子上根本不存在，按老名取字段会得到一列永远 `unknown` 的假数据），
+`wlan_ifaces` 同时数 `wl*` 与 `phy*-ap*`，两种命名都能认。
+相关环境变量：`FUR602_REBOOT_SETTLE`（默认 30s）、
 `FUR602_REBOOT_WAIT`（等 ssh 回来上限，默认 240s）。
 
 ```bash
@@ -164,11 +185,20 @@ u-boot env 只有 1 个副本（`uboot-envtools/files/mediatek_filogic` 里
 1. **443 不听。** 上游 `uhttpd.config` 出厂就把 `list listen_https` 注释掉了，`10` 因此判
    `SKIP`。要 HTTPS：
    `uci add_list uhttpd.main.listen_https '0.0.0.0:443'; /etc/init.d/uhttpd restart`。
-2. **`br-lan` 的 MAC 每次开机都可能变。** bl-mt798x 本机型开着
+2. **有线 MAC 的来源：DTS 已改成读 Factory，旧镜像仍是每轮现摇。** bl-mt798x 本机型开着
    `CONFIG_NET_RANDOM_ETHADDR`，env 里又没有 `ethaddr`（真机见过 `2a:36:af:60:48:a9`，
-   本地管理位为 1），内核拿不到出厂 MAC 就现摇一颗。主机名不受影响——注入的
-   `99_device_hostname` 直接读 `Factory@0x24`。想让 MAC 也稳：
-   `fw_setenv ethaddr 08:84:fb:0e:2a:a4`（WAN 侧出厂 MAC，`00-access.sh` 会把你自己的值算出来打出来）。
+   本地管理位为 1），DTS 不喂 MAC 内核就现摇一颗：`eth0` 摇了 `lan1..lan3` 与 `br-lan`
+   跟着一起（DSA 用户口继承 master 的地址），六个有线口共用一颗每轮都变的随机 MAC。
+   主机名从来不受影响——注入的 `99_device_hostname` 自己去 `dd Factory@0x24`。
+   * 已修：`immortalwrt-24.10` 的 `target/linux/mediatek/dts/mt7981b-honor-fur-602.dtsi`
+     补了 `macaddr_factory_24`（wan，挂在 switch 的 `port@0` 上）与 `macaddr_factory_2a`
+     （lan 侧，挂在 `gmac0`/`mac@0` 上）两个 `compatible = "mac-base"` 的 nvmem cell，
+     写法与 `mt7981b-cmcc-a10.dtsi` 同款。**刷进含这笔改动的镜像之后重跑 `10`，那条判据
+     自动从 `SKIP` 变成真判据**，`30` 的「MAC 不漂移」才会变绿。
+   * 旧镜像（`r0-84a5225` 及更早）上这条判 `SKIP` 而不是 `PASS`——「没报警」不等于「修好了」，
+     判据会顺带把六个口的实测 MAC 和根因一起打出来。
+   * 临时招（不改镜像也能稳）：`fw_setenv ethaddr 08:84:fb:0e:2a:a4`（WAN 侧出厂 MAC，
+     `00-access.sh` 会把你自己的值算出来打出来）。它是 u-boot 层的地雷，换布局重刷 bl-mt798x 就没了。
 3. **口名换了。** 老固件是交换机 VLAN 子接口，24.10 走 mt7531 DSA，逻辑口是
    `lan1 lan2 lan3` + `wan`，`br-lan` 成员就是这三个。别按老口名写脚本。
 4. **`mtd_layout_label` 出厂没设。** u-boot 按 `default` 处理
@@ -178,9 +208,12 @@ u-boot env 只有 1 个副本（`uboot-envtools/files/mediatek_filogic` 里
 
 设备端命令都是 BusyBox ash + BusyBox applet，**这些没有**：
 `curl`、`tcpdump`、`ethtool`、`jq`、`ss`、`od`、`xxd`、`realpath`、`timeout`、`usleep`、
-`blockdev`、`mtdinfo`（mtd-utils 没选）、`iptables`（fw4 只吃 nft）、`openssl` 命令行
-（只有 `libopenssl` 这个库）。**有**：`uclient-fetch`（同时是 `/usr/bin/wget`）、`ip`、
-`netstat`、`nft`、`iw`、`iwinfo`、`logread`、`dmesg`、`nslookup`、`hexdump`、`awk`/`sed -E`、
+`blockdev`、`mtdinfo`（mtd-utils 没选）、`iptables`（fw4 只吃 nft）、`iw`（无线只能看
+`iwinfo`，`iw dev ... ap_settings` 那套不存在）、`busybox --list`（查 applet 只能
+`busybox` 光杆跑一把看 usage）、`openssl` 命令行（只有 `libopenssl` 这个库）。
+另外三个 BusyBox 版本的坑：`uclient-fetch -S` 不支持、`ps -aux --sort` 不支持、`diff`
+没有（`30` 的跨轮差分因此在自己这侧算）。**有**：`uclient-fetch`（同时是 `/usr/bin/wget`）、`ip`、
+`netstat`、`nft`、`iwinfo`、`logread`、`dmesg`、`nslookup`、`hexdump`、`awk`/`sed -E`、
 `fw_printenv`/`fw_setenv`、`ubinfo`、`mtd`。
 
 ```bash
@@ -208,14 +241,15 @@ ssh -o UserKnownHostsFile=/dev/null $H 'sh -c "echo hi"'     # host key 每次�
 ```bash
 ./90-selftest.sh                 # 四阶段全跑（约 2-3 分钟）
 ./90-selftest.sh --stage 3 --keep    # 只跑假设备判据，跑完保留假根
-./90-selftest.sh -v              # 把 10 在假设备上的完整判据输出贴出来
+./90-selftest.sh --verbose       # 把 10 在假设备上的完整判据输出贴出来（没有 -v 这个短选项）
+./90-selftest.sh --stage 2       # 只跑 lib.sh 纯函数（地址解析 / argv 组装 / 连接复用收尾）
 ```
 
 | 阶段 | 断言什么 |
 | :-- | :-- |
 | 1 | 八个脚本 `bash -n` 过、有可执行位、`--help` 通路在 |
-| 2 | `lib.sh` 的地址解析（v4/v6/带端口/`%zone`）、`mtd_table` 偏移取自 DTB、known_hosts 自愈命令拼装 |
-| 3 | 造一台假 FUR-602（chroot + busybox 软链 + `ssh` 桩 + `ubus`/`uci`/`fw_printenv`/`iwinfo`/`nft` 桩 + DTB/`/proc/mtd`/i18n/sysfs `device/driver` 夹具），把 10/20/30/40 真跑一遍；740 余条断言，含 default / expand / env 与镜像不一致 三种布局形态，外加「截获到的每条设备端片段先过 `ash -n`，再查它在设备上不存在」的片段级检查（约 540 条片段） |
+| 2 | `lib.sh` 的地址解析（v4/v6/带端口/`%zone`）、`mtd_table` 偏移取自 DTB、known_hosts 自愈命令拼装、**ssh argv 组装与连接复用收尾**（`sshpass` 只能包在 `ssh` 外面、`Control*` 三件套齐不齐、`F602_CM_ON` 是不是 0/1、`-O exit` 有没有自带 `ControlMaster=no`、假套接字能不能被 `cm_stop` 删掉） |
+| 3 | 造一台假 FUR-602（chroot + busybox 软链 + `ssh` 桩 + `ubus`/`uci`/`fw_printenv`/`iwinfo`/`nft`/`nc`/`dmesg` 桩 + DTB/`/proc/mtd`/i18n/sysfs `device/driver` 夹具），把 10/20/30/40 真跑一遍；阶段 3 单独 955 条断言（阶段 1/2/4 各 31/83/15 条，全跑 1084 条，2026-12-06 那次全绿运行实测），含 default / expand / env 与镜像不一致 三种布局形态，外加「截获到的每条设备端片段先过 `ash -n`，再查它在设备上不存在」的片段级检查（864 条）。MAC 来源那条有三形态夹具（`fakeroot_mac_cells on/off/stale` = 出厂 MAC+有 cell / 随机 MAC+无 cell / 随机 MAC+有 cell），分别钉住 `PASS`/`SKIP`/`FAIL` 三条分支 |
 | 4 | 静态约束：不给 bash 内置变量赋值、不带引号的 heredoc 只喂一行展开、设备端不用 gawk 专属函数、不调没编进镜像的 applet、README 交叉引用不漂 |
 
 已知**不仿真**的部分（这些只能靠真机）：
@@ -227,9 +261,11 @@ ssh -o UserKnownHostsFile=/dev/null $H 'sh -c "echo hi"'     # host key 每次�
 * `30` 在假根里不会真重启（`reboot` 桩只换 `boot_id`），等设备回来的那段时间没测；
 * `10` 的「编译机有 jq / 没 jq」是两条分支，自测用 `A|B` 任一命中判定；v6 地址的
   `[addr]` URL 拼装分支只在真机测；
-* 假根里 python `http.server` 顶 uhttpd，让「编译机 curl 设备 80」那条判据真跑（跑一次自测
-  会临时占本机 80 端口，退出时 trap 里杀掉；TLS 那条只能保持 SKIP，出厂 `listen_https` 本来是
-  注释行）。本机 80 已被占用、或缺 python3/curl 时不硬来：那条自测记成 INFO，判据只在真机上验。
+* 假根里 python `http.server` 顶 uhttpd，让「设备本机 `nc` 自探」那两条判据真跑（CGI 那条的
+  对象必须是**普通文件**：`www/cgi-bin/luci` 若是目录，`http.server` 答 301 而判据白名单里没有
+  301）。跑一次自测会临时占本机 80 端口，退出时 trap 里杀掉；TLS 那条只能保持 SKIP，出厂
+  `listen_https` 本来是注释行。本机 80 已被占用、或缺 python3/curl 时不硬来：这两条自测记成
+  INFO，判据只在真机上验。
 * 概况分组里的 `温度` / `wiphy` 两条 INFO 有专门的夹具断言钉着（假根里造了
   `thermal_zone0/temp` 与 `phy0/device/driver` 链，断言它们必须被读出值）。这两条是为了锁死
   一类静默失效：**单引号交给 `sh -c` 的片段里写 `"\$z"`，ash 会在双引号内把 `\$` 剥成字面量
@@ -246,6 +282,7 @@ ssh -o UserKnownHostsFile=/dev/null $H 'sh -c "echo hi"'     # host key 每次�
 | 4 | overlay 可写 | 同上（`--only overlay`） | `/overlay` rw、三卷齐、LEB=126976 |
 | 5 | 无线起没起 | 同上（`--only 无线`） | 2.4G + 5G 各 1 个 AP、channel≠0、Factory EEPROM 非全零 |
 | 6 | 中文与时区 | 同上（`--only 中文`） | zh-cn `.lmo` 在、`lang=auto`、`Asia/Shanghai`/`CST-8` |
+| 6.5 | 有线 MAC 不随机 | 同上（`--only 网络`） | `网卡 MAC 取自 Factory（DTS nvmem cell）`为 `PASS`：lan 侧五口 = `Factory@0x2a`、wan = `Factory@0x24`、本地管理位全 0、dmesg 里 0 条 `generated random MAC address`。`SKIP` 说明刷进去的还是没这笔 DTS 改动的镜像 |
 | 7 | LuCI 可访问 | 浏览器 `http://192.168.1.1/cgi-bin/luci/` | 登录页正常、非白屏 |
 | 8 | 包名单 | 同上（`--only 包`） | `RELEASE_CHECK_PACKAGES` 全命中（CI 里也有一道同样的校验） |
 | 9 | 重启 10 次不劣化 | `./30-reboot-matrix.sh --count 10` | `boot_id` 每轮变、`udef_present=no`、`root_ro=rw`、`mem_avail` 不掉趋势、`https=closed`（除非自己开了） |
@@ -259,7 +296,8 @@ ssh -o UserKnownHostsFile=/dev/null $H 'sh -c "echo hi"'     # host key 每次�
 | 起不来/掉回 web failsafe | 断电按 reset 上电 → 刷对应布局的 factory.bin | 换布局只改了 env；或 `u-boot-env` 分区写坏（只有 1 副本） |
 | `ubi` 挂不上、`/overlay` 只读 | `./20-evidence.sh --only ubi,分区` 后翻 `raw/` | rootfs_data 太小（default 64 MiB 挤）、NMBM 标了坏块 |
 | 无线起不来 / 只有一频段 | `./20-evidence.sh --only 无线` + `dmesg \| grep -i mt79` | EEPROM nvmem 没读到（Factory RO 位/偏移错）、`mt7981-wo-firmware` 没装、`mt7915e` 被 blacklist |
-| 主机名不是 `Air-XXXX` | `./10-bringup-check.sh --only 主机名`；`ls /etc/uci-defaults/` | `Factory@0x24` 读出全零；uci-defaults 被上一版镜像的 `AP-*` 值挡住；用户自己改过名（脚本只动出厂默认值） |
+| 主机名不是 `AirE-XXXX` | `./10-bringup-check.sh --only 主机名`；`ls /etc/uci-defaults/` | `Factory@0x24` 读出全零；uci-defaults 被上一版镜像的 `AP-<别的后缀>`／用户自己改的名字挡住；用户自己改过名（脚本只动出厂默认值） |
+| 六个有线口 MAC 每轮重启都变（本地管理位为 1） | `./10-bringup-check.sh --only 网络`、`./20-evidence.sh --only dt_mac_cells` | 刷进去的镜像里 DTB 没有 `mac-address` cell（`nvmem-layout` 里只有 `eeprom@0`）：内核拿不到出厂值，`CONFIG_NET_RANDOM_ETHADDR` 生效。修在 DTS（`mt7981b-honor-fur-602.dtsi`），不在设备端 |
 | LuCI 白屏 | `./20-evidence.sh --only luci` | `luci-lib-base`/主题没落地、`/www` 权限 |
 | 没有中文 | `ls /usr/share/luci/i18n` | `luci-i18n-base-zh-cn` 没进镜像（`RELEASE_CHECK_PACKAGES` 里有点它） |
 | wan 拿不到 IP | `./20-evidence.sh --only netifd,routes,dns` | WAN/LAN 口接反（板子只有一处 `ucidef_set_interfaces_lan_wan "lan1 lan2 lan3" wan`）、上游要求 VLAN |
@@ -277,4 +315,5 @@ ssh -o UserKnownHostsFile=/dev/null $H 'sh -c "echo hi"'     # host key 每次�
 | `FUR602_EXPECT_LAYOUT` | `auto` | `10`：`default`/`expand` 时按指定布局校 DTB compatible、分区数、env 标签 |
 | `FUR602_EXPECT_HOST` | 现场算 | `10`：覆盖期望主机名 |
 | `FUR602_REBOOT_SETTLE` / `_WAIT` | `30` / `240` | `30`：静置秒数 / 等 ssh 回来上限 |
+| `FUR602_CONTROLMASTER` | `1` | 全部连设备脚本：ssh 连接复用（`ControlMaster=auto` + `ControlPath=$TMPDIR/fur602-cm-%C` + `ControlPersist=600`）。置 `0` 逐条新建连接；`banner` 会把当前状态打出来，`30` 在 `reboot` 之后强制关一次 master |
 | `FUR602_IFACE` / `_LAN_ALIAS` / `_LAN_IP` / `_OUI` | `eth0` / `192.168.1.2/24` / `192.168.1.1` / `08:84:fb` | `00`：本机网卡、别名、按出厂 OUI 认设备（置空则不按 OUI 认） |

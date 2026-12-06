@@ -190,7 +190,7 @@ for a in $CAND4 $CAND6; do
   t=$(title_of "$a") || continue
   printf '  %-42s 主机名=%s\n' "$a" "$t"
 done
-printf '  （刷机后期望的主机名 = Air-<WAN 侧出厂 MAC 后 4 位>。这台真机是 Air-2AA4，\n'
+printf '  （刷机后期望的主机名 = AirE-<WAN 侧出厂 MAC 后 4 位>。这台真机是 AirE-2AA4，\n'
 printf '    因为 Factory@0x24 = 08:84:fb:0e:2a:a4；换设备就重新算，见 10-bringup-check.sh）\n'
 
 # --------------------------------------------------------------------- 试连 ---

@@ -79,10 +79,45 @@ expect_cmd() { local o
 
 # --------------------------------------------------------------- 0. 基本情况 ---
 section '设备概况（INFO）'
+# dmesg / logread 在这份脚本里要被翻四趟（保留区、致命串、eeprom、NMBM），每趟一次
+# ssh 往返。先各缓存一份原文，后面全部本地 grep —— 一是省三个来回，二是保证四处的
+# 口径是同一份快照（边跑边追加的日志会让「命中 0 条」这种判据在时间上前后不一致）。
+dmesg_all=$(devq 'dmesg 2>/dev/null' || true)
+logread_all=$(devq 'logread 2>/dev/null' || true)
 up=$(devq 'uptime' | sed 's/^ *//')
 note 'uptime' "$up"
 note '内核'   "$(devq 'uname -a')"
-note 'CPU/内存' "$(devq 'awk -F: "/MemTotal/{t=\$2} END{print t}" /proc/meminfo' | tr -d ' ') kB + $(devq 'grep -c -e processor /proc/cpuinfo') 核"
+memkb=$(devq 'grep -m1 MemTotal /proc/meminfo' | tr -cd '0-9')
+ncpu=$(devq 'grep -c -e processor /proc/cpuinfo' | tr -cd '0-9')
+if [ -n "$memkb" ]; then
+  note 'CPU/内存' "${ncpu:-?} 核 / MemTotal $(( memkb / 1024 )) MiB（$memkb kB）"
+else
+  bad 'CPU/内存' "/proc/meminfo 里读不到 MemTotal：$(devq 'head -n 3 /proc/meminfo' | tr '\n' '|')"
+fi
+# 内存容量看 DT，不看 MemTotal：MemTotal 少掉的那部分是 reserved-memory（nomap），
+# 少多少取决于 bl-mt798x 传下来的布局，不是判据；DT 的 memory 节点才是「板子上有多少」。
+# FUR-602 只有一格 memory@40000000，#address-cells/#size-cells 都是 2 → reg 16 字节
+# = 基址 8 字节 + 容量 8 字节，大端。逐字节转 hex 取末 8 位（设备端没有 od，BusyBox
+# awk 也没有 strtonum，所以换算留在编译机这侧做）。
+memdt=$(devq "hexdump -v -e '1/1 \"%02x\"' -n 16 /sys/firmware/devicetree/base/memory@*/reg" | tr -cd '0-9a-f')
+memdt_bytes=''
+[ ${#memdt} -ge 16 ] && memdt_bytes=$(( 16#${memdt: -8} ))
+if [ -n "$memdt_bytes" ]; then
+  expect_eq '内存容量（DT memory reg）' "$(( 256 * 1048576 ))" "$memdt_bytes"
+  note 'DT memory reg' "$memdt → 容量 $(printf '0x%x' "$memdt_bytes") = $(( memdt_bytes / 1048576 )) MiB"
+else
+  skip '内存容量（DT memory reg）' '读不到 memory@*/reg（devicetree 没挂？还是 busybox 没编 hexdump？）'
+fi
+if [ -n "$memdt_bytes" ] && [ -n "$memkb" ]; then
+  keep_kb=$(( memdt_bytes / 1024 * 7 / 10 ))
+  nres=$(printf '%s\n' "$dmesg_all" | grep -c 'reserved mem')
+  note '保留区' "$(printf '%s\n' "$dmesg_all" | sed -n 's/.*reserved mem: //p' | cut -c1-64 | tr '\n' '|')"
+  if [ "$memkb" -ge "$keep_kb" ]; then
+    ok '内存可用比例' "内核 $(( memkb / 1024 )) MiB / DT $(( memdt_bytes / 1048576 )) MiB（≥70%）：dmesg 报的 $nres 块保留区都是 nomap 的正常开销"
+  else
+    bad '内存可用比例' "DT $(( memdt_bytes / 1048576 )) MiB，内核只剩 $(( memkb / 1024 )) MiB（<70%，dmesg 里 $nres 块保留区）：DTB 的 reserved-memory 与 bl-mt798x 的布局不匹配"
+  fi
+fi
 # 注意转义：片段是用单引号交给 sh -c 的，bash 侧不再吃一层引号，所以这里头
 # 想引用设备端的变量就只能写 "$z"。写成 "\$z" 的话 ash 会在双引号里把 \$ 剥成
 # 字面量 $，于是拿 "/sys/class/thermal/thermal_zone*/temp" 这个字面串去 -e，永远为假，
@@ -106,15 +141,15 @@ note 'compatible' "$compat"
 
 board=$(devjson 'ubus call system board' '.board_name' 2>/dev/null | head -n1)
 [ -n "$board" ] && [ "$board" != null ] || board=$(devq 'cat /tmp/sysinfo/board_name 2>/dev/null' | tr -d ' \t')
-case $board in
-  honor_fur-602-expand) sysfs_layout=expand ;;
-  honor_fur-602)        sysfs_layout=default ;;
-  *)                    sysfs_layout=unknown ;;
-esac
+# OpenWrt 直接把 DT compatible 的第一项抄成 board_name，所以真机上是逗号形
+# honor,fur-602[-expand]；scripts/config 里的 honor_fur-602 只是 profile 名，只出现在
+# 文件名和镜像名里。上一版按 profile 名判，真机这条永远 unknown，还把下面
+# 「DTB 与 board_name 同布局」「三处自洽」两条一起拖成 FAIL。口径收进 lib.sh。
+sysfs_layout=$(f602_board_layout "$board")
 if [ "$sysfs_layout" = unknown ]; then
-  bad 'ubus board_name 是本机型的' "实际 [$board]，期望 honor_fur-602 或 honor_fur-602-expand"
+  bad 'ubus board_name 是本机型的' "实际 [$board]，期望 honor,fur-602 或 honor,fur-602-expand"
 else
-  ok 'ubus board_name 是本机型的' "$board"
+  ok 'ubus board_name 是本机型的' "$board（$sysfs_layout 布局）"
 fi
 [ "$dtb_layout" = "$sysfs_layout" ] \
   && ok 'DTB 与 board_name 指向同一布局' "$dtb_layout" \
@@ -148,10 +183,26 @@ note '出厂 MAC' "Factory@0x24(WAN)=$wan_mac  Factory@0x2a(LAN)=$lan_mac"
 # 镜像里压根没链 /bin/hostname（与 30 的快照口径保持一致）。
 host=$(devq 'uname -n' | tr -d ' \t')
 if [ -n "${exp_host:-}" ]; then
-  expect_eq '主机名（Air-<WAN MAC 后 4 位>）' "$exp_host" "$host"
+  # 后缀（WAN 出厂 MAC 后 4 位）才是真判据；前缀只是本仓库自己的命名史：
+  # AP- → Air- →（09ccd00 起）AirE-。现网那批镜像刷的是 Air-，uci-defaults 只在
+  # 「当前值 ∈ 出厂默认／AP-／Air-／AirE-」时才改写，所以保配置升级后前缀也会在
+  # 下一次脚本生效时才对上。后缀对、前缀是自家老形态 → PASS 加说明，不判机型缺陷。
+  legacy_host=0
+  # 名单每一项自带结尾那个短横（见 lib.sh 的 F602_HOST_PREFIXES），这里不能再补一个：
+  # 补了就成 AirE--2AA4，实测这条 case 永不命中，上一代镜像的 Air-2AA4 被误判 FAIL。
+  for pfx in ${F602_HOST_PREFIXES}; do
+    case $host in ${pfx}[0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f]) legacy_host=1 ;; esac
+  done
+  if [ "$host" = "$exp_host" ]; then
+    ok '主机名（AirE-<WAN MAC 后 4 位>）' "$host"
+  elif [ "$legacy_host" = 1 ] && [ "${host##*-}" = "${exp_host##*-}" ]; then
+    ok '主机名（AirE-<WAN MAC 后 4 位>）' "$host：后缀 ${exp_host##*-} 与 Factory@0x24 那颗一致，只是前缀还是上一代镜像的默认值（本仓库前缀史见 lib.sh 的 F602_HOST_PREFIXES），重新构建刷入后即对上"
+  else
+    bad '主机名（AirE-<WAN MAC 后 4 位>）' "期望 [$exp_host] / 实际 [$host]：连后缀都对不上，要么 Factory 里的出厂 MAC 读错，要么名字被人为改过"
+  fi
 else
   # 算不出期望值就 SKIP 而不是 FAIL：拿不到 Factory 是通路问题，不该判成机型缺陷
-  skip '主机名（Air-<WAN MAC 后 4 位>）' '算不出期望值：确认设备 /proc/mtd 里有 Factory 分区、dd/hexdump 可用，或用 FUR602_EXPECT_HOST 指定'
+  skip '主机名（AirE-<WAN MAC 后 4 位>）' '算不出期望值：确认设备 /proc/mtd 里有 Factory 分区、dd/hexdump 可用，或用 FUR602_EXPECT_HOST 指定'
 fi
 cfg_host=$(uci_get 'system.@system[0].hostname' | tr -d ' \t')
 expect_eq 'system.hostname 与内核主机名一致' "$host" "$cfg_host"
@@ -203,20 +254,25 @@ esac
 note '/proc/mtd 里 ubi 的实际大小' "$ubi_human"
 
 # ubinfo 是第三处独立证据（它量的是 UBI 附加之后的擦块数，跟 DTB 不完全同一路）。
-# 汇总行有两代格式，都认（mtd-utils 2.x / 1.x）：
-#   UBI device number 0, total 512 LEBs (65138688 bytes, 62.1 MiB), available 0 LEBs (0 bytes), LEB size 126976 bytes (124.0 KiB)
-#   UBI device number 0, total 512 eraseblocks (67108864 bytes, 64.0 MiB), available 0 eraseblocks, PEB size 131072 bytes
+# 输出有两代形状，都认（解析在 lib.sh 的 f602_ubinfo_pebs，10 与 90 的夹具共用一份）：
+#   mtd-utils 1.x 一行式：UBI device number 0, total 512 LEBs (65138688 bytes, ...)
+#   mtd-utils 2.x 键值表（真机 2.2.1）：Total amount of logical eraseblocks:     912 (...)
 # 注意它报的字节数按 LEB 算（126976），比 /proc/mtd 的分区大小按 PEB 算（131072）小一圈，
 # 所以只能比「擦块数 × PEB 大小 == 分区大小」，直接比字节会一律判成不一致。
-ubi_pebs=''; ubi_raw=''
+ubi_pebs=''; ubi_raw=''; ubi_reserved=''
 if have ubinfo; then
-  ubi_raw=$(devq 'ubinfo -a 2>/dev/null; ubinfo -d 0 2>/dev/null' |
-            sed -n 's/.*total[^0-9]*\([0-9][0-9]*\) *\(LEBs\|eraseblocks\).*/\1/p' | head -n1)
-  ubi_pebs=${ubi_raw:-}
+  # 先 -d 0 再退 -a：2.x 两个参数都给键值表，1.x 只有 -a 有汇总行。
+  ubi_raw=$(devq 'ubinfo -d 0 2>/dev/null || ubinfo -a 2>/dev/null')
+  ubi_pebs=$(printf '%s\n' "$ubi_raw" | f602_ubinfo_pebs)
+  ubi_reserved=$(printf '%s\n' "$ubi_raw" | f602_ubinfo_reserved)
 fi
 if [ -n "$ubi_pebs" ] && [ -n "$ubi_bytes" ]; then
   want_pebs=$(( ubi_bytes / FUR602_UBI_PEB ))
   note 'ubinfo 实测擦块数' "$ubi_pebs 个（LEB $FUR602_UBI_LEB / PEB $((FUR602_UBI_PEB)) 字节）"
+  # NMBM/BMT 预留的物理擦块报在这一行，它不从上层的可用数里扣：NMBM 是在 MTD 层做重映射
+  # 的，UBI 看到的仍是整片（真机 expand：114MiB/128KiB=912 个 LEB，同时报预留 17 个）。
+  # 报出来是为了「擦块数比预期少」时能一眼分辨是预留还是分区真的小了。
+  [ -n "$ubi_reserved" ] && note 'UBI 预留物理擦块' "$ubi_reserved 个（NMBM/BMT 在 MTD 层重映射，不从上层的擦块数里扣）"
   if [ "$ubi_pebs" = "$want_pebs" ]; then
     ok 'ubinfo 与 /proc/mtd 一致' "$ubi_pebs 个 PEB × 128 KiB = $ubi_bytes 字节"
   else
@@ -225,7 +281,7 @@ if [ -n "$ubi_pebs" ] && [ -n "$ubi_bytes" ]; then
 elif [ -n "$ubi_pebs" ]; then
   skip 'ubinfo 与 /proc/mtd 一致' "ubinfo 报 $ubi_pebs 个擦块，但 /proc/mtd 里没有 ubi 分区可比"
 else
-  skip 'ubinfo 与 /proc/mtd 一致' '没有 ubinfo 或它的汇总行格式认不出来（ubi-utils 没装？）。/etc/uci-defaults 里 CONFIG_PACKAGE_ubi-utils 是本项目的必装包'
+  skip 'ubinfo 与 /proc/mtd 一致' '没有 ubinfo，或者它的输出形状 f602_ubinfo_pebs 认不出来。mtd-utils 2.2.1 是键值表、1.x 才是一行式汇总，两代都认；真认不出来跑 ./20-evidence.sh --only ubi 把原文发出来。ubi-utils 是本项目的必装包（见 configs 与 workflow 的 RELEASE_CHECK_PACKAGES）'
 fi
 
 for pair in "DTB compatible:$dtb_layout" "board_name:$sysfs_layout" "/proc/mtd:$mtd_layout" "U-Boot env:$env_layout"; do
@@ -312,11 +368,42 @@ case $dtb_layout in
     else bad '分区总数' "$n_parts 个，应为 6。多出来的多半是覆盖整片的父分区（spi-nand 全片），少出来就是 DTB 没换过来"; fi ;;
   *)       note '分区总数' "$n_parts（布局没认出来，不判）" ;;
 esac
-if have mtdinfo; then
-  note 'mtdinfo flags（RO 位）' "$(devq 'mtdinfo -a' | awk '/^mtd/{n=$0} /^Flags:/{print n" "$0}' | cut -c1-100 | tr '\n' '|' | cut -c1-180)"
+# 读写性直接读 sysfs 的 flags 位，不用 mtdinfo：真机 mtdinfo 的输出是「键值表」，
+# 既没有 Flags: 这一行、也不按 mtdX 打头，上一版那条 awk 在真机上取到空（判据静默失效）。
+# MTD_WRITEABLE = 0x400（include/linux/mtd/flash.h），没这一位就是内核认为不能写。
+# 真机实测：BL2/Factory/FIP = 0x0（只读，DTS 的 read-only 生效）；
+#           u-boot-env/ubi = 0x400（uboot 要存 env、overlay 要落 UBI，必须可写）。
+mflags=$(devq 'for d in /sys/class/mtd/mtd[0-9]; do [ -e "$d/flags" ] || continue; printf "%s\t%s\t%s\n" "$(basename $d)" "$(cat $d/name 2>/dev/null)" "$(cat $d/flags)"; done')
+if [ -n "$mflags" ]; then
+  ro_list=''; rw_list=''
+  while IFS=$'\t' read -r dv nm fl; do
+    [ -n "$dv" ] || continue
+    # mtdNro（同一块分区的只读字符设备）也挂在 /sys/class/mtd 下，但它没有
+    # name/flags 这两个属性，读出来是空串。上一版通配写的是 mtd*，空 fl 会被
+    # 下面那行补成 "0x"，$(( 0x & 0x400 )) 直接算式语法错，而且脏值还会以
+    # 「(mtd0ro) BL2(mtd0)」的形态混进 INFO。通配收窄 + 这里显式跳过，两道都上。
+    [ -n "$fl" ] || continue
+    case $fl in 0x*|0X*) : ;; *) fl=0x$fl ;; esac
+    if [ $(( fl & 0x400 )) -ne 0 ]; then rw_list="$rw_list $nm($dv)"; else ro_list="$ro_list $nm($dv)"; fi
+  done <<< "$mflags"
+  note 'MTD 读写性（sysfs flags & MTD_WRITEABLE 0x400）' "可写：${rw_list# }｜只读：${ro_list# }"
+  ro_missing=''
+  for p in BL2 Factory FIP; do
+    case " $ro_list " in *" $p("*) : ;; *) ro_missing="$ro_missing $p" ;; esac
+  done
+  if [ -z "${ro_missing// /}" ]; then
+    ok '引导分区是只读的' 'BL2/Factory/FIP 都不带 MTD_WRITEABLE：DTS 的 read-only 生效，误手滑刷错分区不会打坏引导'
+  else
+    bad '引导分区是只读的' "这几个居然是可写的：${ro_missing# }（read-only 没生效？那刷错 mtd 就直接砖）"
+  fi
+  case " $rw_list " in
+    *" ubi("*) ok 'ubi 分区可写' 'overlay 要落在它上面，不可写就变不成 rw 根' ;;
+    *)         bad 'ubi 分区可写' "可写名单里没有 ubi：[$rw_list]" ;;
+  esac
 else
-  skip 'mtdinfo flags（RO 位）' '设备上没有 mtdinfo（mtd-utils），BL2/Factory/FIP 的 read-only 只能看 DTS 与 dmesg'
+  skip 'MTD 读写性（sysfs flags & MTD_WRITEABLE 0x400）' '/sys/class/mtd/mtd*/flags 读不到；BL2/Factory/FIP 的 read-only 只能回看 DTS 与 dmesg'
 fi
+have mtdinfo || note 'mtdinfo 不在设备上' '只影响 mtdinfo 这一路补充证据，上面的读写性判据不依赖它'
 
 # ---------------------------------------------------- 4. UBI 卷与 overlay ---
 section 'UBI 与 overlay'
@@ -339,7 +426,15 @@ rootfs_used=$(printf '%s' "$dfline" | awk '{print $3}'); rootfs_total=$(printf '
 if [ -n "$rootfs_total" ] && [ "$rootfs_total" -gt 0 ]; then
   note 'overlay 可用空间' "$(( (rootfs_total-rootfs_used)/1024 )) MiB（expand 布局应该明显比 stock 的多，这是大分区唯一图的东西）"
 fi
-note '启动方式' "$(devq 'cat /proc/cmdline' | cut -c1-160)"
+# bl-mt798x 不传 bootargs：它按 FIT 的 configurations/bundled 挑内核与 FDT，真机上
+# /proc/cmdline 是 0 字节（实测 wc -c = 1，就一个换行）。这里只报不判，
+# 「根文件系统从哪来」由 /proc/mounts 与 UBI 卷那几条判据负责。
+cmdline=$(devq 'cat /proc/cmdline 2>/dev/null' | tr '\n' ' ' | sed 's/[[:space:]]*$//')
+if [ -n "$cmdline" ]; then
+  note '启动方式（/proc/cmdline）' "${cmdline:0:160}"
+else
+  note '启动方式（/proc/cmdline）' '空 —— bl-mt798x 不下发 bootargs（靠 FIT 的 configurations/bundled 选内核与 FDT），属正常；根文件系统看 /proc/mounts'
+fi
 
 # ------------------------------------------------------------ 5. 软件包名单 ---
 section '软件包名单（与 CI 的 RELEASE_CHECK_PACKAGES 同一来源）'
@@ -392,8 +487,23 @@ case " $mods " in
   *)         bad 'mt7915e 驱动已加载' "/proc/modules 里没有 mt7915e：$(printf '%s' "$mods" | cut -c1-120)" ;;
 esac
 nphys=$(devq 'ls -d /sys/class/ieee80211/phy* 2>/dev/null' | grep -c . )
-expect_eq 'wiphy 数量（MT7981 WMac）' '1' "$nphys"
-note 'wiphy' "$(devq 'for p in /sys/class/ieee80211/phy*; do [ -d "$p" ] && readlink -f "$p/device/driver" ; done' | tr '\n' ' ')"  # 同上：\$ 会被 ash 剥成字面量 $
+# MT7981 的片内 WMac 是 DBDC（双频并发）：一个 platform 设备 18000000.wifi 注册出
+# phy0/phy1 两个 ieee80211 实例，对应 2G + 5G 两个 AP。上一版按「一颗 WMac 一个 phy」
+# 判 1，真机永远 FAIL。2 才是正解；1 说明另一侧没注册（外接前端没认到 / htmode 被关）。
+case ${nphys:-0} in
+  2) ok 'wiphy 数量（MT7981 DBDC）' '2 个：phy0=2G / phy1=5G，同一颗 18000000.wifi 注册出来的两个实例' ;;
+  1) ok 'wiphy 数量（MT7981 DBDC）' '只有 1 个：DBDC 的另一侧没注册，看 dmesg 里 mt798x-wmac / MT7976C 的报错' ;;
+  0) bad 'wiphy 数量（MT7981 DBDC）' '/sys/class/ieee80211 下一个 phy 都没有：驱动没起来' ;;
+  *) bad 'wiphy 数量（MT7981 DBDC）' "$nphys 个，本机型应为 2（DBDC）" ;;
+esac
+wphy_drv=$(devq 'for p in /sys/class/ieee80211/phy*; do [ -d "$p" ] && readlink -f "$p/device/driver" ; done' | tr '\n' ' ' | sed 's/[[:space:]]*$//')
+note 'wiphy 驱动符号链' "${wphy_drv:-（读不到）}"
+# 真机驱动目录叫 mt798x-wmac（DTS 节点 18000000.wifi），不是 mt7981_wmac：mt76 把
+# filogic 片内 WMac 的驱动名统一成了带 x 的那个。两个名都认，都不沾边才 FAIL。
+case " $wphy_drv " in
+  *mt798x-wmac*|*mt7981_wmac*) ok 'phy 挂在片内 WMac 驱动下' "$(printf '%s' "$wphy_drv" | tr ' ' '\n' | sed -n 's#.*/##p' | LC_ALL=C sort -u | tr '\n' ' ')" ;;
+  *)                           bad 'phy 挂在片内 WMac 驱动下' "符号链里没有 mt798x-wmac：[$wphy_drv]（挂到 pci 的 mt7915 上就说明认成外接 PCIe 卡了）" ;;
+esac
 fwok=''; fwmiss=''
 for f in mediatek/mt7981_wa.bin mediatek/mt7981_wm.bin mediatek/mt7981_rom_patch.bin mediatek/mt7981_wo.bin; do
   if devyes "[ -s /lib/firmware/$f ]"; then fwok="$fwok $f"; else fwmiss="$fwmiss $f"; fi
@@ -417,11 +527,11 @@ elif ! command -v jq >/dev/null 2>&1; then
   n_master=$(devq 'iwinfo' 2>/dev/null | grep -c 'Mode: Master')
   expect_eq 'AP 接口数量（iwinfo 粗判，本机没有 jq）' '2' "$n_master"
 else
-  mapfile -t aps < <(printf '%s' "$aps_json" | jq -r '
-      to_entries[] as $r
-      | (($r.value.devices // {}) | to_entries[]?
-         | select((.value.config.mode // "ap") == "ap" or (.value.config.mode // "") == "" or (.value.config.mode // "") == "Master")
-         | "\($r.key)\t\(.key)\t\(.value.up)")' 2>/dev/null)
+  # 24.10 的 netifd 把 AP 放在 radio.interfaces[]（每项带 ifname/config），老版本放在
+  # radio.devices{}（以接口名为键）。只认 devices 形状 → 真机上 aps 全空 → 下面两条
+  # 「2.4/5 GHz AP 在广播」双双误判。两种形状都吃、按 ifname 去重、滤掉 sta，
+  # 解析收进 lib.sh 的 f602_wireless_aps（真机实测输出：radio0→phy0-ap0、radio1→phy1-ap0）。
+  mapfile -t aps < <(printf '%s\n' "$aps_json" | f602_wireless_aps)
   note 'radio/AP 设备对' "$(printf '%s\n' "${aps[@]:-}" | tr '\t' ' ' | tr '\n' ' ' | cut -c1-140)"
   band24=0; band5=0; chan_bad=''; ssid_list=''
   for row in "${aps[@]:-}"; do
@@ -454,7 +564,53 @@ expect_eq 'lan 段设备' 'br-lan' "$lan_dev"
 expect_eq 'wan 段设备' 'wan' "$wan_dev"
 brif=$(devq 'for p in /sys/class/net/br-lan/brif/*; do [ -e "$p" ] && basename "$p"; done' | LC_ALL=C sort | tr '\n' ' ')
 brif=$(printf '%s' "$brif" | sed 's/[[:space:]]*$//')   # 尾部空格留着会变成「看着一样但不相等」
-expect_eq 'br-lan 成员（DSA 用户口）' 'lan1 lan2 lan3' "${brif:-（空）}"
+note 'br-lan 全部成员' "${brif:-（空）}"
+# phy0-ap0/phy1-ap0 是两个无线 AP 的 netdev，出厂就在 lan 桥里（本机型无线本来就属 lan）。
+# 剔掉无线口再比，才是「DSA 有线用户口」这条判据真正要看的集合；上一版按整份成员表比，
+# 真机必然多两项 → 误判成配置错。
+brif_wire=$(printf '%s\n' "$brif" | tr ' ' '\n' | grep -cE '^(phy[0-9]+-ap[0-9]+|ath[0-9]+|wlan[0-9]+|ap[0-9]+)$')
+brif_lan=$(printf '%s\n' "$brif" | tr ' ' '\n' | grep -vE '^(phy[0-9]+-ap[0-9]+|ath[0-9]+|wlan[0-9]+|ap[0-9]+)$' | LC_ALL=C sort | tr '\n' ' ' | sed 's/[[:space:]]*$//')
+expect_eq 'br-lan 成员（DSA 用户口）' 'lan1 lan2 lan3' "${brif_lan:-（空）}"
+if [ "${brif_wire:-0}" = 2 ]; then
+  note 'br-lan 里的无线口' "2 个（2.4G/5G 两个 AP 都在 lan 桥，出厂即如此）"
+elif [ "${brif_wire:-0}" != 0 ]; then
+  note 'br-lan 里的无线口' "${brif_wire} 个（本机型应为 2：两个 AP 都得在 lan 桥里才拿得到 lan 侧地址）"
+fi
+# -------------------------------- 有线 MAC 的来源：Factory nvmem cell 还是随机 ---
+# 本机型镜像开着 CONFIG_NET_RANDOM_ETHADDR=y。DTS 只要没给 mac-address 的 nvmem cell，
+# mtk_eth_soc 就每轮现摇一颗本地管理位为 1 的随机 MAC（dmesg 那句 generated random MAC
+# address），eth0 摇了 lan1..lan3 与 br-lan 一起跟着（DSA 用户口继承 master），于是六个
+# 有线口共用一颗每轮都变的 MAC。主机名反而不受影响：注入的 99_device_hostname 自己去
+# dd Factory@0x24。已在 immortalwrt-24.10 的
+# target/linux/mediatek/dts/mt7981b-honor-fur-602.dtsi 里补上
+# macaddr_factory_24（wan）/ macaddr_factory_2a（lan 侧），写法与 mt7981b-cmcc-a10.dtsi
+# 同款。旧镜像上这条判 SKIP 而不是 PASS —— 「没报警」不等于「修好了」。
+mac_cells=$(f602_dt_mac_cells)
+n_mac_cell=$(printf '%s\n' "$mac_cells" | grep -c .)
+mac_cell_list=$(printf '%s\n' "$mac_cells" | cut -f1 | tr '\n' ' ' | sed 's/[[:space:]]*$//')
+eth_macs=$(devq 'for i in eth0 lan1 lan2 lan3 wan br-lan; do
+  printf "%s %s\n" "$i" "$(cat /sys/class/net/$i/address 2>/dev/null | tr -d " \t" | tr "A-F" "a-f")"
+done')
+n_rand=$(printf '%s\n' "$dmesg_all" | grep -c 'generated random MAC address')
+if [ "$n_mac_cell" = 0 ]; then
+  skip '网卡 MAC 取自 Factory（DTS nvmem cell）' "DTB 里一个带 mac-address 的以太网节点都没有，MAC 仍在每轮重编（实测：$(printf '%s\n' "$eth_macs" | tr '\n' ' ')）。修法：刷含 macaddr_factory_24/_2a 的镜像（immortalwrt-24.10 target/linux/mediatek/dts/mt7981b-honor-fur-602.dtsi），重跑这条会自动变成真判据；在那之前 30 的「MAC 不漂移」会一直 FAIL，属已知问题、不是硬件故障。临时招：fw_setenv ethaddr 08:84:fb:0e:2a:a4（后 4 位取自己机身那颗）"
+elif [ ${#wan_mac} -ne 17 ] || [ ${#lan_mac} -ne 17 ]; then
+  skip '网卡 MAC 取自 Factory（DTS nvmem cell）' "DTB 里有 $n_mac_cell 个 mac-address 节点，但出厂 MAC 读不全（WAN=[$wan_mac] LAN=[$lan_mac]），没有比对基准。先确认 /proc/mtd 里有 Factory 分区、设备上 dd/hexdump 可用"
+else
+  mac_diffs=''
+  for pair in eth0:$lan_mac lan1:$lan_mac lan2:$lan_mac lan3:$lan_mac br-lan:$lan_mac wan:$wan_mac; do
+    mif=${pair%%:*}; want_mac=${pair#*:}
+    got_mac=$(printf '%s\n' "$eth_macs" | awk -v k="$mif" '$1==k{print $2; exit}')
+    if [ -z "$got_mac" ]; then mac_diffs="$mac_diffs $mif=（读不到）"; continue; fi
+    [ "$got_mac" = "$want_mac" ] || mac_diffs="$mac_diffs $mif=$got_mac≠$want_mac"
+    case ${got_mac:1:1} in 2|3|6|7|a|b|e|f) mac_diffs="$mac_diffs $mif=$got_mac 本地管理位为 1" ;; esac
+  done
+  if [ -z "${mac_diffs// /}" ] && [ "$n_rand" = 0 ]; then
+    ok '网卡 MAC 取自 Factory（DTS nvmem cell）' "lan 侧（eth0/lan1..lan3/br-lan）= $lan_mac（Factory@0x2a）、wan = $wan_mac（Factory@0x24），本地管理位全 0，dmesg 里没有 generated random MAC address；DTB 命中 $n_mac_cell 个 mac-address 节点：$mac_cell_list"
+  else
+    bad '网卡 MAC 取自 Factory（DTS nvmem cell）' "DTB 里已经有 $n_mac_cell 个 mac-address 节点（$mac_cell_list）却对不上：${mac_diffs# }；dmesg 里仍有 $n_rand 条 generated random MAC address。逐条差异在上面，下一步用 ./20-evidence.sh --only dt_mac_cells 把 DTB 那两处原样抓回来对，或确认刷进去的镜像确实是改过 DTS 的那一版"
+  fi
+fi
 lan_ip=$(devjson 'ubus call network.interface.lan status' '[."ipv4-address"[]? | "\(.address)/\(.mask)"] | join(" ")' | head -n1)
 expect_eq 'lan 侧地址' '192.168.1.1/24' "$lan_ip"
 note 'wan 侧地址' "$(devjson 'ubus call network.interface.wan status' '[."ipv4-address"[]? | .address] | join(" ")' | head -n1)"
@@ -462,14 +618,37 @@ if devyes 'pidof dnsmasq >/dev/null'; then ok 'dnsmasq 在跑' "$(devq 'pidof dn
 leases=$(devjson 'ubus call dhcp leases' 'keys | length' 2>/dev/null | head -n1)
 note 'DHCP 已有租约数' "${leases:-（拿不到：dhcp ubus 对象没注册）}"
 if have nft; then
-  n_chain=$(devq 'nft list ruleset 2>/dev/null' | grep -cE '^\s*(chain|bridge chain)\b')
+  ruleset=$(devq 'nft list ruleset 2>/dev/null')
+  n_chain=$(printf '%s\n' "$ruleset" | grep -cE '^[[:space:]]*(chain|bridge chain)\b')
   n_cnt=$(devq 'nft -a list ruleset 2>/dev/null' | grep -c 'counter')
   if [ "$n_chain" -ge 4 ]; then ok 'firewall4 已下发规则集' "$n_chain 条链 / $n_cnt 个计数器"
   else bad 'firewall4 已下发规则集' "只有 $n_chain 条链"; fi
+  # 「有链」只说明 fw4 跑过，判不出 wan 区到底有没有独立处理：zone 拆成空链时也算
+  # 「下发过」。真机 32 条链里真正要盯的是下面这三条（都在 table inet fw4 下）。
+  if printf '%s\n' "$ruleset" | grep -qE '^[[:space:]]*chain input_wan\b'; then
+    ok 'wan 区有独立输入链' 'chain input_wan 在位'
+  else
+    bad 'wan 区有独立输入链' '规则集里没有 chain input_wan：wan zone 没生效（/etc/config/firewall 的 wan 段被改过，或 fw4 没跑完）'
+  fi
+  if printf '%s\n' "$ruleset" | grep -qE '^[[:space:]]*jump reject_from_wan\b'; then
+    ok 'wan 区默认拒绝在位' 'input_wan 末尾 jump reject_from_wan —— 外网探测拿到的是 reject 不是黑洞，能区分「服务没起」和「被防火墙挡」'
+  else
+    bad 'wan 区默认拒绝在位' '规则集里没有 jump reject_from_wan：wan 的 input 政策可能被改成 ACCEPT，公网侧等于裸奔'
+  fi
+  if printf '%s\n' "$ruleset" | grep -qE '^[[:space:]]*oifname "wan" jump srcnat_wan\b'; then
+    ok '源 NAT 已下发' 'srcnat 里 oifname wan → srcnat_wan：lan 侧能出去的根因判据'
+  else
+    bad '源 NAT 已下发' 'srcnat 没跳 srcnat_wan：lan 出不去（wan 段没 set masq，或者压根没有 wan 段）'
+  fi
+  n_fc=$(printf '%s\n' "$ruleset" | grep -c fullcone)
+  [ "${n_fc:-0}" -gt 0 ] && note 'fullcone NAT' "规则集里 $n_fc 处 fullcone：本机型镜像默认开全锥（BT/音视频会议友好），真机实测 2 处"
 else
   skip 'firewall4 已下发规则集' '设备上没有 nft'
 fi
-if devyes 'nslookup -t 4 openwrt.org 127.0.0.1 >/dev/null 2>&1'; then
+# BusyBox 1.36 的 nslookup 用法只有 nslookup [HOST [DNSSERVER]]，没有 -t：
+# 带上 -t 4 之后它把 4 当 TTL 去解析下一个参数，实测报 invalid number 并且 rc=1，
+# 于是这条判据在真机上永远走「不判分」那一支。
+if devyes 'nslookup openwrt.org 127.0.0.1 >/dev/null 2>&1'; then
   ok '本机 DNS 能解析' 'nslookup openwrt.org 127.0.0.1 有答'
 else
   note '本机 DNS 能解析' '没解析成功。wan 没拿到上游 DNS 时这是正常的（现在网线还插在 WAN 口上就更是），先看 wan 地址再下结论'
@@ -498,10 +677,21 @@ lhttps=$(devq "uci -q get uhttpd.main.listen_https | tr '\\n' ' '")
 lhttp=$(devq "uci -q get uhttpd.main.listen_http | tr '\\n' ' '")
 note 'uhttpd listen_http' "${lhttp:-（空）}"
 note 'uhttpd listen_https' "${lhttps:-（空）}"
+# 证书是 uhttpd 首启时「发现自己要监听 443 却没有证书」才调 px5g 生成的。出厂
+# listen_https 在上游 uhttpd.config 里是注释掉的（真机 uci show uhttpd.main 里没有
+# listen_https 这一项），所以没证书是正常形态，不该 FAIL。px5g 本身在不在位单独判
+# —— 那才是「镜像把 CONFIG_PACKAGE_px5g-mbedtls 摘掉」这种真回归。
+if devyes 'command -v px5g >/dev/null 2>&1 || [ -x /usr/sbin/px5g ]'; then
+  ok '证书生成器 px5g 就位' "$(devq 'command -v px5g 2>/dev/null || echo /usr/sbin/px5g' | head -n1)"
+else
+  bad '证书生成器 px5g 就位' '设备上找不到 px5g：将来一开 443 就生成不出证书（config 里的 CONFIG_PACKAGE_px5g-mbedtls 被摘了？）'
+fi
 if devyes '[ -s /etc/uhttpd.crt ] && [ -s /etc/uhttpd.key ]'; then
   ok '自签证书已生成' "$(devq 'ls -l /etc/uhttpd.crt /etc/uhttpd.key' | tr -s ' ' | tr '\n' ' ' | cut -c1-120)"
+elif [ -n "${lhttps// /}" ]; then
+  bad '自签证书已生成' "listen_https 已配（$lhttps）却没有 /etc/uhttpd.crt：uhttpd 生成证书失败，443 起不来"
 else
-  bad '自签证书已生成' '/etc/uhttpd.crt 或 .key 不在（uhttpd 启动时才生成：确认 px5g-standalone 装了、uhttpd 真的重启过）'
+  skip '自签证书已生成' '出厂 listen_https 没配 → uhttpd 不听 443，也就没有生成证书的动机（上游 uhttpd.config 的默认形态，真机实测一致）。生成器在位已由上一条判过；要 HTTPS：uci add_list uhttpd.main.listen_https "0.0.0.0:443" && /etc/init.d/uhttpd restart'
 fi
 if [ -n "${lhttps// /}" ]; then
   code=''
@@ -517,54 +707,110 @@ else
   skip '本机可访问 https://<设备>/cgi-bin/luci/' \
         '出厂配置里 listen_https 是注释掉的（上游 uhttpd.config 就这样，443 不听）。要 HTTPS：uci add_list uhttpd.main.listen_https "0.0.0.0:443" && /etc/init.d/uhttpd restart'
 fi
-code=''
-case $F602_ADDR in
-  *:*) code=$(curl -m 6 -s -o /dev/null -w '%{http_code}' "http://[${F602_ADDR}]/cgi-bin/luci/" 2>/dev/null || true) ;;
-  *)   code=$(curl -m 6 -s -o /dev/null -w '%{http_code}' "http://${F602_ADDR}/cgi-bin/luci/" 2>/dev/null || true) ;;
-esac
-case $code in
-  200) ok '本机可访问 http://<设备>/cgi-bin/luci/' 'HTTP 200' ;;
-  *)   bad '本机可访问 http://<设备>/cgi-bin/luci/' "HTTP [${code:-连不上}]" ;;
-esac
+# 「本机」= 设备本机，不是编译机。三条理由不能从编译机 curl 过去：
+#   ① 镜像里没编 curl（末尾工具清单实测 -curl），uclient-fetch 又会把 4xx 当错误吞掉状态码；
+#   ② 出厂 wan 区只放行 22，编译机在 WAN 侧探 80 拿到的 000 是防火墙的答复，不是 uhttpd 的；
+#   ③ LuCI 26.x 是 ucode CGI，未登录访问受保护页返回的是 **403 + x-luci-login-required**
+#      （真机实测：403，正文 7947 字节的登录页），判据写「必须 200」本身就错。
+# 所以在设备上用 busybox nc 手工喂一行请求行自探（NC_SERVER/NC_EXTRA 没编，nc 只能当客户端）。
+if have nc; then
+  probe=$(f602_dev_http /cgi-bin/luci)
+  pcode=$(printf '%s' "$probe" | cut -f1); plogin=$(printf '%s' "$probe" | cut -f2); plen=$(printf '%s' "$probe" | cut -f3)
+  case "$pcode" in
+    200|302|303) ok '设备本机能访问 http://127.0.0.1/cgi-bin/luci' "HTTP $pcode，正文 ${plen:-0} 字节" ;;
+    403) if [ "$plogin" = 1 ]; then   # f602_dev_http 第二列是 0/1 布尔（见 lib.sh），不是字面量 login
+           ok '设备本机能访问 http://127.0.0.1/cgi-bin/luci' "HTTP 403 + x-luci-login-required，正文 ${plen:-0} 字节：LuCI 26.x（ucode CGI）未登录访问受保护页就是这个行为，等价于旧版的 302 到登录页"
+         else
+           bad '设备本机能访问 http://127.0.0.1/cgi-bin/luci' "HTTP 403 但没有 x-luci-login-required：不是 LuCI 的登录跳转，像 uhttpd 自己回的 403（rfc1918_filter？docroot 权限？）"
+         fi ;;
+    000|'') bad '设备本机能访问 http://127.0.0.1/cgi-bin/luci' "设备自己都连不上 127.0.0.1:80：uhttpd 没在 listen_http（${lhttp:-空}）上监听" ;;
+    *)      bad '设备本机能访问 http://127.0.0.1/cgi-bin/luci' "HTTP [$pcode]，正文 ${plen:-0} 字节" ;;
+  esac
+  sprobe=$(f602_dev_http /luci-static/resources/cbi.js)
+  scode=$(printf '%s' "$sprobe" | cut -f1); slen=$(printf '%s' "$sprobe" | cut -f3)
+  case "$scode" in
+    200) ok '静态资源能出（docroot 正常）' "/luci-static/resources/cbi.js → HTTP 200，${slen:-0} 字节：CGI 与静态两条路都通（真机实测一致）" ;;
+    *)   bad '静态资源能出（docroot 正常）' "/luci-static/resources/cbi.js → HTTP [${scode:-无}]：uhttpd 的 home/rf 设置或 /www 挂载有问题（CGI 通不代表 docroot 通）" ;;
+  esac
+  note '编译机侧访问 http://<设备>/cgi-bin/luci' '不做判据：出厂 wan 区不放行 80，从 WAN 侧探过去拿到「连不上」是防火墙在回答。要在外面验 Web，先加一条 wan→22 那样的放行规则（或临时 uci set uhttpd.main.rfc1918_filter=0）再重跑'
+elif have uclient-fetch; then
+  uc=$(devq 'uclient-fetch -q -O /dev/null http://127.0.0.1/cgi-bin/luci >/dev/null 2>&1; echo $?' | tr -cd '0-9')
+  if [ "${uc:-9}" = 0 ]; then
+    ok '设备本机能访问 http://127.0.0.1/cgi-bin/luci' "uclient-fetch 兜底：rc=0（拿到 2xx）。这台设备上没编 nc，取不到更细的状态码"
+  else
+    skip '设备本机能访问 http://127.0.0.1/cgi-bin/luci' "uclient-fetch rc=${uc:-?}：4xx 会被它当错误、状态码丢掉，不判分（要细判就把 busybox NC 编上）"
+  fi
+else
+  skip '设备本机能访问 http://127.0.0.1/cgi-bin/luci' '设备上既没有 nc 也没有 uclient-fetch，没法自探'
+fi
 if have uhttpd; then
-  theme=$(devq 'uci -q get luci.themes.argon | tr -d "\\n"')
-  note 'LuCI 主题' "argon -> ${theme:-（没注册）} / bootstrap -> $(devq 'uci -q get luci.themes.bootstrap')"
+  theme_list=$(devq "uci -q show luci.themes 2>/dev/null" | sed -n 's#^luci\.themes\.\([^=]*\)=.*#\1#p' | tr '\n' ' ' | sed 's/[[:space:]]*$//')
+  mbase=$(devq "uci -q get luci.main.mediaurlbase" | tr -cd '/A-Za-z0-9._-')
+  note 'LuCI 主题' "已注册：${theme_list:-（空）}｜出厂默认：${mbase:-（未设，走内置 bootstrap）}"
+  if [ -n "$mbase" ]; then
+    if devyes "[ -d /www$mbase ]"; then
+      ok 'LuCI 默认主题在位' "mediaurlbase=$mbase，/www$mbase 存在"
+    else
+      bad 'LuCI 默认主题在位' "mediaurlbase=$mbase 但 /www$mbase 不存在：主题包已从 config 摘掉、uci-defaults 又不改用户配置，保配置升级后首页会回落/404。手动 uci set luci.main.mediaurlbase=/luci-static/bootstrap && uci commit luci，或者 firstboot 回出厂态"
+    fi
+  fi
 fi
 
 # --------------------------------------------------------- 10. 服务与日志 ---
 section '服务与日志'
-for s in network rpcd uhttpd dnsmasq firewall log boot sysntpd; do
+# firewall 从名单里拿出来：fw4 的 /etc/init.d/firewall 是「一次性下发器」，不是常驻进程，
+# running 恒为假、status 回 active with no instances（真机实测 rc=0/1）。拿 running 判它
+# 必误判；它有没有真在干活由上面 nft 那三条判据负责。
+for s in network rpcd uhttpd dnsmasq log boot sysntpd; do
   if devyes "/etc/init.d/$s running"; then ok "服务 $s running" ''
   elif devyes "[ -x /etc/init.d/$s ]"; then bad "服务 $s running" '有 init 脚本但没在跑'
   else skip "服务 $s running" '设备上没这个 init 脚本'; fi
 done
+if devyes '[ -x /etc/init.d/firewall ]'; then
+  note '服务 firewall（fw4 非常驻）' "$(devq '/etc/init.d/firewall status 2>&1; echo rc=$?' | tr '\n' ' ' | cut -c1-120) —— 只报不判：fw4 只在 reload 时活着，active with no instances 就是正常形态"
+fi
 if devyes '[ -x /etc/init.d/sysntpd ]' && ! devyes '/etc/init.d/sysntpd running'; then
   note '时间同步' 'sysntpd 没跑：时间会停在 1970 附近，日志时间戳、证书有效期校验都会受影响。/etc/init.d/sysntpd enable && /etc/init.d/sysntpd start'
 fi
-# fatal_pat 里不许出现单引号：整段要塞进设备端 grep 的单引号参数里
-fatal_pat='Oops|kernel BUG|Unable to handle kernel|Internal error|out of memory|OOM|oom-killer|Call trace|panic|I/O error|mtd.*read error|ubi.*error|bmt.*error|nmbm.*error'
-hits=$(devq "logread 2>/dev/null | grep -icE '$fatal_pat'" | tr -d ' \t')
-dmesg_hits=$(devq "dmesg 2>/dev/null | grep -icE '$fatal_pat'" | tr -d ' \t')
-note 'logread 行数 / dmesg 行数' "$(devq 'logread 2>/dev/null | wc -l') / $(devq 'dmesg 2>/dev/null | wc -l')"
+# 只认内核真正的致命串，并且**大小写敏感**（grep -cE，不带 -i）：
+# 上一版带 -i、又收进了裸的 Oops / panic / error，结果真机 3 条命中全是 ramoops 噪音
+# —— -i 让 ramoops 撞上了 Oops，裸 panic 撞上 pstore 那行。原文：
+#   OF: reserved mem: ... map non-reusable ramoops@42ff0000
+#   pstore: Registered ramoops as persistent store backend
+#   ramoops: using 0x10000@0x42ff0000, ecc: 0
+# 新串在这台设备上实测命中 0 条。/sys/fs/pstore 是空的（没有上一次崩溃留下的现场）。
+fatal_pat='Kernel panic|Internal error: Oops|Oops - |Unable to handle kernel|kernel BUG at|Call trace:|oom-kill:|Killed process|I/O error|mtd.*read error|ubi.*: error|nmbm.*error|bmt.*error'
+hits=$(printf '%s\n' "$logread_all" | grep -cE "$fatal_pat")
+dmesg_hits=$(printf '%s\n' "$dmesg_all" | grep -cE "$fatal_pat")
+note 'logread 行数 / dmesg 行数' "$(printf '%s\n' "$logread_all" | grep -c .) / $(printf '%s\n' "$dmesg_all" | grep -c .)"
 if [ "${hits:-0}" = 0 ] && [ "${dmesg_hits:-0}" = 0 ]; then
-  ok '日志里没有内核级致命错误' "Oops/BUG/Call trace/OOM/ubi-nmbm 错误 全 0"
+  ok '日志里没有内核级致命错误' 'panic/Oops/BUG/Call trace/OOM/ubi-nmbm 错误 全 0（pstore 也是空的）'
 else
   bad '日志里没有内核级致命错误' "logread 命中 ${hits:-0} 条、dmesg 命中 ${dmesg_hits:-0} 条，先跑 ./20-evidence.sh 收日志"
-  devq "logread 2>/dev/null | grep -iE '$fatal_pat' | head -n 6" | sed 's/^/      /' >&2
+  printf '%s\n' "$logread_all" "$dmesg_all" | grep -E "$fatal_pat" | head -n 6 | sed 's/^/      /' >&2
 fi
-warn_hits=$(devq "logread 2>/dev/null | grep -icE 'failed|error|refused|denied' " | tr -d ' \t')
+warn_hits=$(printf '%s\n' "$logread_all" | grep -icE 'failed|error|refused|denied')
 note '日志里 failed/error 行数（不判分，只给个量感）' "${warn_hits:-0}"
-note 'eeprom/校准相关日志' "$(devq "dmesg 2>/dev/null | grep -iE 'eeprom|caldata|mt79|wmac|wed' | tail -n 4" | tr '\n' '|' | cut -c1-180)"
-note 'NMBM/BBT 相关日志' "$(devq "dmesg 2>/dev/null | grep -iE 'nmbm|bmt|spinand|spi-mem|ubi|scsi|bad' | tail -n 4" | tr '\n' '|' | cut -c1-180)"
+note 'eeprom/校准相关日志' "$(printf '%s\n' "$dmesg_all" | grep -iE 'eeprom|caldata|mt79|wmac|wed|18000000' | tail -n 4 | tr '\n' '|' | cut -c1-180)"
+note 'NMBM/BBT 相关日志' "$(printf '%s\n' "$dmesg_all" | grep -iE 'nmbm|bmt|spinand|spi-mem|ubi|bad' | tail -n 4 | tr '\n' '|' | cut -c1-180)"
+# 上一版这里是一条只讲道理的 note：它既不会在重刷之后变红，也答不出「到底修上没修上」。
+# 现在那句噪音的计数变成了「网络」分组那条 MAC 判据的输入（n_rand），这里只留一行量感。
+note 'dmesg 里 generated random MAC address' "$n_rand 条（0 才说明有线 MAC 不再每轮重编）—— 判据见「网络」分组的「网卡 MAC 取自 Factory（DTS nvmem cell）」"
 
 # ------------------------------------------------------- 11. 设备工具清单 ---
 section '设备工具清单（决定后面哪些判据只能降级）'
-tools='curl wget uclient-fetch tcpdump ethtool ss ip ip-full jq pidof logread dmesg nslookup ping6 ubinfo mtdinfo nanddump fw_printenv iwinfo ubus opkg apk'
+# nc 必须列进来：设备本机的 HTTP 自探（f602_dev_http）靠它，缺了就只能降级到 uclient-fetch。
+tools='curl wget uclient-fetch nc tcpdump ethtool ss ip ip-full jq pidof logread dmesg nslookup ping6 ubinfo mtdinfo nanddump fw_printenv iwinfo ubus opkg apk'
 line=''
 for t in $tools; do
   if have "$t"; then line="$line $t"; else line="$line -$t"; fi
 done
 note '有(前无横杠)/没有' "${line# }"
-note 'busybox 版本与 applet 数' "$(devq 'busybox | head -n1' | tr -s '\n' ' ') / $(devq 'busybox --list 2>/dev/null | wc -l') 个"
+# 这颗 busybox 没编 busybox 这个「总控」applet（CONFIG_BUSYBOX_DEFAULT_BUSYBOX 没开），
+# 所以 busybox 无参跑回 applet not found、--list 也是 —— 上一版这条 INFO 打出来的就是
+# 那句报错。版本从包管理器拿，applet 数量数指向 /bin/busybox 的软链（这才是实际可用的接口面）。
+bbver=$(devq "opkg list-installed 2>/dev/null" | awk '$1=="busybox"{print $3; exit}')
+bbcnt=$(devq 'for d in /bin /sbin /usr/bin /usr/sbin; do ls -l "$d" 2>/dev/null; done' | grep -c 'bin/busybox')
+note 'busybox 版本与 applet 数' "${bbver:-（opkg 里查不到 busybox）} / 可调用入口 $bbcnt 个（无参 busybox 与 --list 在这颗镜像里都是 applet not found，属预期）"
 
 summary

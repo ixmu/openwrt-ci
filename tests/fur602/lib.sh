@@ -13,6 +13,10 @@
 #                 root@fe80::a84:fbff:fe0e:2aa3%eth0、root@[fe80::…%eth0]:22
 #   FUR602_PASS   root 密码（ImmortalWrt 默认 password）
 #   FUR602_AUTH   auto|key|password|insecure，默认 auto（先试密钥，再退 sshpass）
+#   FUR602_CONTROLMASTER
+#                 0 = 关掉 ssh 连接复用（默认开）。开着以后一次脚本里所有 dev/devq
+#                 共用同一条 TCP 通道，设备端只出现一次握手 —— 理由见 _fur602_sshopts
+#                 上方那段真机数据，别随手关。
 #   FUR602_OUT    证据落盘目录，默认 ~/fur602-results
 #   FUR602_STATE  跨次运行的小状态（known_hosts / host / mac 提示），默认 ~/.local/state/fur602
 #
@@ -23,10 +27,24 @@
 
 FUR602_STATE="${FUR602_STATE:-${XDG_STATE_HOME:-$HOME/.local/state}/fur602}"
 FUR602_OUT="${FUR602_OUT:-$HOME/fur602-results}"
-FUR602_PASS="${FUR602_PASS:-password}"
+# 用 - 而不是 :-：空串是有意的（真机 root 空口令时用 FUR602_PASS= 显式声明），
+# :- 会把 FUR602_PASS='' 顶成 password，等于「没有表达空口令的办法」。
+FUR602_PASS="${FUR602_PASS-password}"
 FUR602_AUTH="${FUR602_AUTH:-auto}"
 FUR602_CONNECT_TIMEOUT="${FUR602_CONNECT_TIMEOUT:-6}"
 FUR602_KNOWN_HOSTS="${FUR602_KNOWN_HOSTS:-$FUR602_STATE/known_hosts}"
+# SSH 连接复用。真机实测（10.0.0.63 / r0-84a5225 / 2026-12-06）：跑完一轮
+# 10-bringup-check.sh 之后 logread 1274 行里有 1272 行是 dropbear 的
+# 「Best match / Accepted publickey for root / Exit status 0」——工装自己那一百多次
+# 握手把开机阶段 wpad/netifd/ACS 的日志全挤出了 128 KiB 环形缓冲
+# （system.@system[0].log_size='128'），等于每跑一轮就把下一轮要看的证据吃掉一轮。
+# 复用之后整轮只握手一次，其余全是同一条通道上的 channel。
+FUR602_CONTROLMASTER="${FUR602_CONTROLMASTER:-1}"
+# 套接字路径用 %C（host:port:user 的散列）而不是 %h：v6 地址自带冒号、还可能带
+# %zone，写进路径要二次转义；散列长度固定，也不会顶破 unix 套接字那 108 字节的限制。
+F602_CM_PATH="${TMPDIR:-/tmp}/fur602-cm-%C"
+F602_CM_GLOB="${TMPDIR:-/tmp}/fur602-cm-*"
+F602_CM_ON=0
 
 # 本机型的双布局判据写死在这里，换板子只改这几行（含义见 tests/fur602/README.md）
 FUR602_UBI_SIZE_DEFAULT=0x4000000     # label "default"        -> ubi 64 MiB
@@ -69,7 +87,12 @@ _fur602_parse
 # dev() 用它接远端 stderr（见 dev 里的注释）。文件名带 $$，多个脚本并发跑不串台。
 F602_ERRF="${TMPDIR:-/tmp}/fur602-stderr.$$"
 : > "$F602_ERRF"
-_f602_cleanup() { rm -f "$F602_ERRF"; }
+_f602_cleanup() {
+  rm -f "$F602_ERRF"
+  # master 是故意留活的（ControlPersist=600），脚本退出时关干净：下一轮重跑时撞上的
+  # 应该是真新建的连接，而不是上一轮那条已经半死不活的通道。
+  _fur602_cm_stop
+}
 trap _f602_cleanup EXIT
 
 _fur602_sshopts() {
@@ -81,16 +104,45 @@ _fur602_sshopts() {
     -o "ConnectTimeout=$FUR602_CONNECT_TIMEOUT" \
     -o ServerAliveInterval=15 -o ServerAliveCountMax=4 \
     -o NumberOfPasswordPrompts=1 -o LogLevel=ERROR
+  # 注意 printf 的格式串对「零个参数」也会输出一个空串，所以整条 printf 一起包进
+  # 条件里；写在参数位上 [ ] 会往 opts[] 里塞一个空元素，ssh 会把它当成主机名。
+  [ "$FUR602_CONTROLMASTER" = 0 ] ||
+    printf '%s\0' -o ControlMaster=auto -o "ControlPath=$F602_CM_PATH" -o ControlPersist=600
+}
+
+# 关掉这台设备上的 master 连接，并把套接字文件删掉。两件事都得做：只 -O exit 的话，
+# 套接字文件万一留在盘上（master 被 kill -9、机器重启前没来得及收尾），下一次 ssh 会
+# 报「ControlSocket … already exists, disabling multiplexing」然后自己退化成新建连接
+# ——不致命，但那一轮「这是一条新连接」的事实就没被验证过。
+# 30-reboot-matrix 下发 reboot 之后必须调它一次：陈旧 master 会让 wait_dev 从
+# 「上一轮还没死的通道」里拿到 __up__，把「这一轮真的重启了」钉死在旧启动上。
+_fur602_cm_stop() {
+  [ "${F602_CM_ON:-0}" = 1 ] || return 0
+  [ "${#F602_CM[@]}" -gt 0 ] && "${F602_CM[@]}" >/dev/null 2>&1
+  rm -f $F602_CM_GLOB 2>/dev/null
+  return 0
 }
 
 # 组装 argv 进全局数组 F602_SSH（含鉴权方式探测）
+#
+# ⚠ sshpass 是「包在 ssh 外面的一条命令」，不是 ssh 的参数，所以必须拆成两个数组：
+#   wrap=(sshpass -p 密码)      → 放在 argv 最前面
+#   opts=(-o 选项...)           → 放在 ssh 和它的 -p/-n 之间
+# 上一版把四个元素塞进同一个数组、再拼在 `ssh "${opts[@]}"` 后面，argv 变成
+#   ssh -o … sshpass -p password -o PreferredAuthentications=password … -p 22 …
+# getopt 撞上第一个非选项词 `sshpass` 就停止解析，把「password / -o / … / -p / 22」
+# 全当成主机名列表（实测报 ssh: Bad port 'password'）。也就是说
+# FUR602_AUTH=password 与 auto 的密码回退这两条路从写下来那天起就没通过一次，
+# 只是本仓库一直用密钥登录，10 号脚本从没暴露过。90-selftest.sh 的 stage2 现在有
+# argv 组装的回归用例，不会再退回去。
 _fur602_build() {
-  local -a opts=() runner=()
+  local -a opts=() ropts=() wrap=()
   while IFS= read -r -d '' o; do opts+=("$o"); done < <(_fur602_sshopts)
   case $FUR602_AUTH in
     password|insecure)
       command -v sshpass >/dev/null || { echo "FUR602_AUTH=$FUR602_AUTH 但本机没有 sshpass" >&2; return 1; }
-      runner=(sshpass -p "$FUR602_PASS" -o PreferredAuthentications=password -o PubkeyAuthentication=no)
+      ropts+=(-o PreferredAuthentications=password -o PubkeyAuthentication=no)
+      wrap=(sshpass -p "$FUR602_PASS")
       ;;
     key) : ;;
     auto)
@@ -98,7 +150,8 @@ _fur602_build() {
                 -p "$F602_PORT" -n "$F602_USER@$F602_ADDR" -- true)
       if "${F602_SSH[@]}" >/dev/null 2>&1; then :
       elif command -v sshpass >/dev/null; then
-        runner=(sshpass -p "$FUR602_PASS" -o PreferredAuthentications=password -o PubkeyAuthentication=no)
+        ropts+=(-o PreferredAuthentications=password -o PubkeyAuthentication=no)
+        wrap=(sshpass -p "$FUR602_PASS")
       else
         echo "密钥登录失败且本机没有 sshpass：装一个（apt-get install -y sshpass）或把公钥塞进设备" >&2
         return 1
@@ -106,8 +159,23 @@ _fur602_build() {
       ;;
     *) echo "FUR602_AUTH 只能是 auto|key|password|insecure，当前是 $FUR602_AUTH" >&2; return 1 ;;
   esac
-  F602_SSH=(ssh "${opts[@]}" ${runner[@]+"${runner[@]}"} -p "$F602_PORT" -n "$F602_USER@$F602_ADDR" --)
-  F602_AUTH_USED=$([ ${#runner[@]} -gt 0 ] && echo "密码" || echo "密钥")
+  F602_SSH=(${wrap[@]+"${wrap[@]}"} ssh "${opts[@]}" ${ropts[@]+"${ropts[@]}"} \
+            -p "$F602_PORT" -n "$F602_USER@$F602_ADDR" --)
+  # 关 master 用的 argv：同一套选项（要有 ControlPath 才找得到套接字），外加
+  # ControlMaster=no —— 否则 -O exit 自己会顺手当上新 master，socket 又回来了。
+  F602_CM=()
+  if [ "$FUR602_CONTROLMASTER" != 0 ]; then
+    F602_CM=(${wrap[@]+"${wrap[@]}"} ssh "${opts[@]}" ${ropts[@]+"${ropts[@]}"} \
+             -o ControlMaster=no -O exit -p "$F602_PORT" "$F602_USER@$F602_ADDR")
+  fi
+  # ⚠ 这里必须赋 0/1 标志：_fur602_cm_stop 的守卫写的是 [ "$F602_CM_ON" = 1 ]，而上一版
+  # 赋的是数组长度（真机口径下 ssh argv 有 12 个元素），守卫永不成立 —— 于是 master
+  # 从来不关、套接字从来不删：真机跑完一轮 10 之后 /tmp/fur602-cm-* 还挂着，30 下发
+  # reboot 之后拿到的「设备回来了」有可能是上一轮那条还没死的通道（这正是 cm_stop
+  # 存在的理由）。回归用例见 90-selftest.sh 的 ssh_argv_case。
+  F602_CM_ON=0
+  [ ${#F602_CM[@]} -gt 0 ] && F602_CM_ON=1
+  F602_AUTH_USED=$([ ${#wrap[@]} -gt 0 ] && echo "密码" || echo "密钥")
 }
 
 # 单引号安全转义：把任意字符串包成 ash 能原样吃下的单引号字面量。
@@ -125,6 +193,9 @@ dev() {
   if [ $rc -ne 0 ] && grep -qi 'IDENTIFICATION HAS CHANGED\|host key verification failed' "$F602_ERRF"; then
     ssh-keygen -f "$FUR602_KNOWN_HOSTS" -R "[$F602_ADDR]:$F602_PORT" >/dev/null 2>&1
     ssh-keygen -f "$FUR602_KNOWN_HOSTS" -R "$F602_ADDR" >/dev/null 2>&1
+    # 必须先把 master 关掉：host key 变了说明设备被重刷过，复用里那条通道连的还是
+    # 刷之前的 sshd，光重建 argv 是白搭，下一条 dev 照样从旧 socket 里拿旧结果。
+    _fur602_cm_stop
     _fur602_build || return 1
     out=$("${F602_SSH[@]}" "sh -c $(_shq "$1")" 2>"$F602_ERRF"); rc=$?
   fi
@@ -235,8 +306,9 @@ expect_eq() { [ "$2" = "$3" ] && _f602_ok "$1" "$3" || _f602_bad "$1" "期望 [$
 expect_cmd() { local o; o=$(devq "$2" | tr '\n' ' ' | cut -c1-110)
                [ -n "$o" ] && _f602_ok "$1" "$o" || _f602_bad "$1" "无输出：$2"; }
 banner() {
-  printf '\033[1m目标设备：%s（端口 %s，鉴权 %s，来源：%s）\033[0m\n' \
-         "$F602_ADDR" "$F602_PORT" "${F602_AUTH_USED:-未探测}" "$F602_HOST_SRC"
+  printf '\033[1m目标设备：%s（端口 %s，鉴权 %s，来源：%s，连接复用 %s）\033[0m\n' \
+         "$F602_ADDR" "$F602_PORT" "${F602_AUTH_USED:-未探测}" "$F602_HOST_SRC" \
+         "$([ "${FUR602_CONTROLMASTER:-1}" = 0 ] && echo 关 || echo 开)"
   printf '落盘：%s（明细 %s）\n' "$FUR602_OUT" "$F602_TSV"
 }
 summary() {
@@ -247,6 +319,54 @@ summary() {
 }
 
 # ------------------------------------------------------------ 本机解析小工具 ---
+# ---------------------------------------------------------- 三个纯函数（真机口径） ---
+# 这三个都是「真机 10.0.0.63 上跑出来、判据却按另一套口径写」之后补的，解析规则
+# 只留这一处，10 与 90（假设备夹具）共用；改形状只改这里，两边不会又漂开。
+
+# 真机 board_name 是**逗号形** honor,fur-602[-expand]：/tmp/sysinfo/board_name 与
+# DT compatible 都由 OpenWrt 的 board.d 从 compatible 直接抄下来（scripts/config
+# 里的 Device 名 honor_fur-602 只出现在文件名与镜像名里）。下划线形留着当防御，
+# 真机上认的是逗号形 —— 之前只认下划线形，一条 FAIL 连带炸掉三条布局判据。
+f602_board_layout() {   # f602_board_layout <board_name>  -> default|expand|unknown
+  case ${1:-} in
+    honor[,_-]fur-602[,_-]expand)                   printf expand ;;
+    honor[,_-]fur-602)                              printf default ;;
+    *)                                              printf unknown ;;
+  esac
+}
+
+# mtd-utils 2.2.1（真机这颗）的 ubinfo 是**键值表**，1.x 才是一行式汇总。只认一行式
+# 的那条 sed 在 2.x 上静默取空，于是「ubinfo 与 /proc/mtd 一致」只能 SKIP。两代都认。
+f602_ubinfo_pebs() {   # stdin = ubinfo 任意输出  -> 逻辑擦块数（取不到输出空）
+  sed -n 's/.*[Tt]otal amount of logical eraseblocks:[[:space:]]*\([0-9][0-9]*\).*/\1/p
+          s/.*[Tt]otal[^0-9]*\([0-9][0-9]*\) *\(LEBs\|eraseblocks\).*/\1/p' | head -n1
+}
+f602_ubinfo_reserved() {   # stdin -> 被 NMBM/BMT 预留的物理擦块数（真机 17）
+  sed -n 's/.*[Rr]eserved physical eraseblocks:[[:space:]]*\([0-9][0-9]*\).*/\1/p' | head -n1
+}
+
+# 24.10 的 netifd 把 AP 接口放在 radio.interfaces[]（每项带 ifname/config），
+# 老版本放在 radio.devices{}（以接口名为键）。只认 devices 形状的话，真机上 aps
+# 全空，「2.4/5 GHz AP 在广播」直接误判。两种形状都吃，顺带滤掉 sta 之类的非 AP。
+f602_wireless_aps() {   # stdin = ubus call network.wireless status  -> radio<TAB>ifname<TAB>up
+  jq -r '[ to_entries[] as $r
+          | ( ( ($r.value.devices // {}) | to_entries[]?
+                | select((.value.ifname? // .key) | tostring | test("^[0-9]+$") | not)
+                | { radio: $r.key, ifname: (.value.ifname? // .key),
+                    mode: (.value.config? // {} | .mode),
+                    up: (.value.up // $r.value.up // false) } ),
+              ( ($r.value.interfaces // [])[]?
+                | select(.ifname? != null)
+                | { radio: $r.key, ifname: .ifname,
+                    mode: (.config? // {} | .mode),
+                    up: ( $r.value.up // false ) } ) )
+          ]
+          | unique_by(.ifname)[]
+          | select( ( (.mode // "ap") | tostring | ascii_downcase ) as $m
+                    | (["ap","master",""] | index($m)) != null )
+          | "\(.radio)\t\(.ifname)\t\(.up)"' 2>/dev/null
+}
+
 # LuCI/uhttpd 首页的 <title> 就是「<主机名> - 状态 - LuCI」。刷机后拿不到 SSH 时，
 # 这是唯一能认出「它活成了哪台机器」的通道（00-access.sh 用它）。
 # 解析拆成纯字符串函数：不联网、可喂 fixture，90-selftest.sh 就是这么回归的。
@@ -255,8 +375,8 @@ f602_title_from_html() {   # f602_title_from_html <HTML 全文>  -> 主机名；
   t=$(printf '%s' "${1-}" | tr '\n\r\t' '   ' |
       # 贪婪匹配：一页里万一有多个 <title>，取最后一个（LuCI 登录页会覆盖一次）
       sed -n 's/.*<title>[[:space:]]*\([^<]*\).*/\1/p' |
-      # 按带空格的「 - 」切第一刀。不能直接删 -.* —— 主机名自带连字符（Air-2AA4），
-      # 那样只剩个 Air。
+      # 按带空格的「 - 」切第一刀。不能直接删 -.* —— 主机名自带连字符（AirE-2AA4），
+      # 那样只剩个 AirE。
       awk -F' - ' '{ sub(/[[:space:]]+$/, "", $1); print $1; exit }')
   [ -n "$t" ] || return 1
   printf '%s\n' "$t"
@@ -278,6 +398,22 @@ pkg_installed() {   # pkg_installed <包名>
 }
 uci_get() { devq "uci -q get '$1'"; }
 
+# 设备本机的 HTTP 自探：在设备上算好「状态码\t是否要求登录\t正文长度」再回传。
+# 为什么不用 curl 从编译机打过去：① 镜像里没编 curl（见 configs 的 is not set 清单）；
+# ② wan 区默认拒绝，80 没放行，外部探到 000 只能说明防火墙，说明不了 uhttpd；
+# ③ 443 出厂不听。为什么不用 uclient-fetch：它把 4xx 当错误吞掉正文，
+# 而 LuCI 26.x 未登录访问受保护页返回的**正是** 403 + 登录页。
+# 设备端只有 busybox nc 的裸客户端能用（NC_SERVER/NC_EXTRA 都没编，不能 -l/-e）。
+f602_dev_http() {   # f602_dev_http <路径>  -> 「状态码<TAB>login-required<TAB>正文长度」
+  devq "r=\$( { printf 'GET $1 HTTP/1.0\\r\\n\\r\\n'; sleep 1; } | nc 127.0.0.1 80 2>/dev/null | head -c 8192 ); \
+c=\$(printf '%s' \"\$r\" | head -n1 | sed -n 's#^HTTP/[0-9.]* \([0-9][0-9][0-9]\).*#\1#p'); \
+j=0; printf '%s' \"\$r\" | grep -qi x-luci-login-required && j=1; \
+b=\$(printf '%s' \"\$r\" | sed '1,/^.\$/d' | wc -c); \
+printf '%s\\t%s\\t%s\\n' \"\${c:-000}\" \"\$j\" \"\${b:-0}\""
+}
+# 上一批镜像里主机名前缀还是 Air-（09ccd00 起改成 AirE-），认成 legacy 而不是判坏。
+F602_HOST_PREFIXES='AirE- Air- AP-'
+
 # Factory 分区的 mtd 号（分区名在 /proc/mtd 里叫 "Factory"）
 f602_factory_index() { devq "awk -F'\"' '/Factory/{split(\$1,a,\":\"); print substr(a[1],4)}' /proc/mtd" | head -n1; }
 # dev_mac <十进制偏移>   36=0x24（WAN 侧出厂 MAC，主机名后缀取它）、42=0x2a（LAN 侧）
@@ -287,11 +423,35 @@ dev_mac() {
   # 设备上只有 busybox，且种子里没开 od（见下方 mtd_table 注释），所以用 hexdump。
   devq "dd if=/dev/mtd$idx bs=1 skip=$1 count=6 2>/dev/null | hexdump -v -e '1/1 \"%02x\"' | sed 's/../&:/g;s/.\$//'"
 }
+# f602_dt_mac_cells  ->  每行「<devicetree 下的相对节点路径>\t<它的 nvmem-cell-names>」
+# 凡 nvmem-cell-names 里含 mac-address 的节点都吐出来。用途：判「有线 MAC 是不是取自
+# Factory 出厂值」（10 的「网卡 MAC 取自 Factory」那条）。两个真机口径必须记住：
+#   ① 起点只能写 /sys/firmware/devicetree/base —— BusyBox 的 find 不跟随「作为起点的
+#      符号链接」，写 /proc/device-tree 只会吐出它自己那一行（真机实测 1 行 vs 914 行）；
+#      -L 管的是节点内部的符号链接，加上没有坏处。
+#   ② 深度按真机路径给：lan 侧在 soc/ethernet@15100000/mac@0（3 层），wan 侧在
+#      soc/ethernet@15100000/mdio-bus/switch@1f/ports/port@0（6 层），maxdepth 8 够用。
+# 现网镜像（r0-84a5225 及更早）返回空：那块 DTB 的 nvmem-layout 里只有 eeprom@0，
+# mac@0 只有 compatible/fixed-link/name/phy-mode/reg，port@0..3 只有 label/name/reg，
+# __symbols__ 里只有 factory 与 eeprom_factory_0 —— 内核拿不到出厂 MAC，只能每轮现摇
+# 一颗随机 MAC（dmesg 里 mtk_soc_eth ...: generated random MAC address 就是这件事）。
+# 补上 macaddr_factory_24/_2a 之后（见 immortalwrt-24.10
+# target/linux/mediatek/dts/mt7981b-honor-fur-602.dtsi）这条会返回 2 行。
+f602_dt_mac_cells() {
+  devq 'B=/sys/firmware/devicetree/base
+  [ -d "$B" ] || exit 0
+  for f in $(find -L "$B" -maxdepth 8 -type f -name nvmem-cell-names 2>/dev/null); do
+    n=$(tr -d "\000" < "$f" 2>/dev/null)
+    case $n in *mac-address*) ;; *) continue ;; esac
+    d=${f%/nvmem-cell-names}
+    printf "%s\t%s\n" "${d#$B/}" "$n"
+  done'
+}
 # 出厂 WAN MAC 后 4 位（大写）—— 期望主机名的判据就从这里来
 f602_expect_hostname() {
   local m; m=$(dev_mac "${1:-36}")
   [ ${#m} -eq 17 ] || return 1
-  printf 'Air-%s\n' "$(printf '%s' "$m" | tr -d ':' | tr 'a-f' 'A-F' | tail -c 4)"
+  printf 'AirE-%s\n' "$(printf '%s' "$m" | tr -d ':' | tr 'a-f' 'A-F' | tail -c 4)"
 }
 
 # /proc/mtd -> 「设备号<TAB>偏移<TAB>大小<TAB>分区名」，偏移/大小转成十进制好比较。
