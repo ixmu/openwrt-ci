@@ -3,7 +3,8 @@
 # 50-fetch-firmware.sh —— 从 Release 里取本次编译产物（只跟 GitHub 打交道，不连设备）
 #
 #   ./50-fetch-firmware.sh --assets       先看 tag 上有哪些资产，不下
-#   ./50-fetch-firmware.sh                下两种布局的 factory.bin + sysupgrade + sha256sums
+#   ./50-fetch-firmware.sh                下 expand（144M 大分区）的 factory.bin + sysupgrade + sha256sums
+#                                     （本仓库只编 expand 一套；老 tag 上还有 default 那套，--all 才一起下）
 #   ./50-fetch-firmware.sh --wait         先等这次构建跑完再下（CI 还在跑时用）
 #   ./50-fetch-firmware.sh --interval 60 --max-wait 5h   配合 --wait
 #   ./50-fetch-firmware.sh --tag Immortalwrt-MT7981-6.6 --dest ~/fur602-fw
@@ -99,9 +100,11 @@ printf '%s' "$rel" | jq -r '.assets[] | "  \(.name)\t\(.size)"'
 
 if [ "$DO_ASSETS" = 1 ]; then exit 0; fi
 
-# 必取的两套布局 + 校验文件；其余算可选（--all 才下）
-WANT='factory-default factory-expand sysupgrade-default sysupgrade-expand sha256sums'
-[ "$DO_ALL" = 1 ] && WANT="$WANT initramfs-default initramfs-expand manifest profiles buildinfo"
+# 必取的只有 expand 一套 + 校验文件（configs 里 default 布局的 profile 已解掉，Release 里
+# 不再出现 *-honor_fur-602-squashfs-*.bin）；出厂布局那两套留给 --all——老 tag 的 Release 上
+# 还挂着它们，--all 时顺手下来给「刷回出厂布局」这条路留个底。
+WANT='factory-expand sysupgrade-expand sha256sums'
+[ "$DO_ALL" = 1 ] && WANT="$WANT factory-default sysupgrade-default initramfs-default initramfs-expand manifest profiles buildinfo"
 have_of() {   # have_of <资产名>
   case $1 in
     *-honor_fur-602-squashfs-factory.bin)   echo factory-default ;;
@@ -135,15 +138,15 @@ done < <(printf '%s\n' "$names")   # 必须补尾换行：jq 的最后一行资�
                                     # read 拿不到它就等于「静默少一个资产」——实测少的是
                                     # sha256sums（它排在最后），于是下面直接报「Release 里没有」
 
-# 少一套就是发版出问题了，明说，别默默少文件
+# 少一样就是发版出问题了，明说，别默默少文件
 missing=''
-for k in factory-default factory-expand sysupgrade-default sysupgrade-expand sha256sums; do
+for k in factory-expand sysupgrade-expand sha256sums; do
   # kinds 是一路 " 追加" 出来的，末位没有尾随空格；两侧都补上空格再比，
-  # 否则「最后一个下成功的资产」永远被判成缺失（实测 sysupgrade-default 明明下回来了）。
+  # 否则「最后一个下成功的资产」永远被判成缺失（实测 sysupgrade-expand 明明下回来了）。
   case " $kinds " in *" $k "*) : ;; *) missing="$missing $k" ;; esac
 done
 if [ -n "$missing" ]; then
-  echo "这几个必取资产在 Release 里没有：$missing（构建可能没出这两个 profile，或资产被清理脚本删了）" >&2
+  echo "这几个必取资产在 Release 里没有：$missing（构建可能没出 expand 这个 profile，或资产被清理脚本删了）" >&2
   exit 1
 fi
 
@@ -173,8 +176,8 @@ echo "落盘：$DEST"
 ls -l "$DEST" | sed 's/^/  /'
 echo
 echo "刷法（bl-mt798x 的 web failsafe：设备断电，按住 reset 上电，浏览器开 http://192.168.1.1）"
-echo "  * 保持出厂布局      -> 上传 *-honor_fur-602-squashfs-factory.bin"
-echo "  * 换 114M 大分区    -> 上传 *-honor_fur-602-expand-squashfs-factory.bin"
-echo "    （failsafe 会自己把 mtd_layout_label 设成对应值；手工改见 ./40-layout-switch.sh --set）"
-echo "  * 已经在跑本固件、布局不变 -> sysupgrade 也行；换布局千万别用 sysupgrade"
+echo "  * 上传 *-honor_fur-602-expand-squashfs-factory.bin（本 Release 只有 114M 大分区这一套）"
+echo "    （failsafe 的布局下拉选 expand，它会顺手 fw_setenv mtd_layout_label 'expand(114m)'；"
+echo "      命令行改法见 ./40-layout-switch.sh --set expand）"
+echo "  * 已经在跑本固件、布局不变 -> sysupgrade 也行；设备还停在出厂 64M 布局就别用 sysupgrade"
 echo "刷完：./00-access.sh --lan-side --test 再 ./10-bringup-check.sh"

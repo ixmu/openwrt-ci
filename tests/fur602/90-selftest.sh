@@ -432,15 +432,15 @@ fakeroot_build() {
     [ -f "$l" ] || continue
     mkdir -p "$FR$(dirname "$l")"; cp -f "$l" "$FR$l"
   done
-  # 假根里能跑的命令 = 固件里真有的命令，清单不写死，现从 CI 种子 config 里算
-  # （见 f602_busybox_applets）。故意不链 reboot/halt/poweroff/dmesg/logread/sysupgrade/ubi*，
+  # 假根里能跑的命令 = 固件里真有的命令，清单不写死在这，从 busybox-applets.txt 快照叠
+  # 种子里的 BUSYBOX_DEFAULT_* 开关算出来（见 f602_busybox_firmware_cmds）。故意不链 reboot/halt/poweroff/dmesg/logread/sysupgrade/ubi*，
   # 它们要么被下面做成脚本桩（假根里真执行 busybox reboot 重启的是这台编译机），
   # 要么压根不在镜像里（od/stat/timeout/usleep/blockdev 在种子里是 is not set）——
   # 「设备端片段里用了 od」这种错就是靠这个缺席暴露出来的。
   for pkg in $(f602_busybox_applets "$bb"); do
     ln -sf busybox "$FR/bin/$pkg"
   done
-  for pkg in $(f602_busybox_stub_applets); do
+  for pkg in $(f602_busybox_stub_applets "$bb"); do
     fx /bin/"$pkg" <<EOF
 #!/bin/sh
 printf '$pkg (selftest-stub): 编译机的 busybox 没编这个 applet，假根不仿真它的行为\n' >&2
@@ -1180,48 +1180,76 @@ EOF
   esac
 }
 
-f602_busybox_applets() {   # f602_busybox_applets <busybox 路径> -> 设备上真有的 applet 名
-  # CI 种子 config 里 CONFIG_BUSYBOX_CUSTOM is not set，所以 CONFIG_BUSYBOX_DEFAULT_xxx=y
-  # 就是最终编进 busybox 的 applet；再和这台机器上 busybox --list 求交集（Debian 的
-  # busybox 少编了几个，取交集才不会链出指向不存在 applet 的死链）。
+_f602_bb_applet() {   # _f602_bb_applet <BUSYBOX_DEFAULT_ 之后的符号名> -> 对应的命令名
   # 符号名和命令名不一致的几个单独映射。
-  local bb=$1 cfg="$ROOT_REPO/configs/mt7981-6.6.config" sym applet
-  local list
-  list=$("$bb" --list 2>/dev/null | LC_ALL=C sort -u)
-  if [ ! -r "$cfg" ]; then
+  # /bin/sh 不是 applet，是 busybox 安装器按 SH_IS_* 建的别名链；BASH_IS_NONE 表示没有
+  # /bin/bash。ssh 桩是 chroot $FR /bin/sh -c 起的，漏了 sh 这条链会让假根阶段全线误判。
+  case $1 in
+    BB_SYSCTL) printf 'sysctl\n' ;;
+    START_STOP_DAEMON) printf 'start-stop-daemon\n' ;;
+    TEST1) printf '[\n' ;;
+    TEST2) printf '[[\n' ;;
+    SH_IS_ASH|SH_IS_BASH|SH_IS_HUSH) printf 'sh\n' ;;
+    BASH_IS_ASH|BASH_IS_BASH|BASH_IS_HUSH) printf 'bash\n' ;;
+    SH_IS_NONE|BASH_IS_NONE) : ;;      # 这两条不建链，输出空
+    *) printf '%s\n' "$1" | tr 'A-Z' 'a-z' ;;
+  esac
+}
+
+# 固件里真有的命令名（不与本机 busybox 求交，所以里面会有本机没编的那几个）。
+# 基线是 busybox-applets.txt 快照；种子里若重新出现 CONFIG_BUSYBOX_DEFAULT_xxx 开关，
+# 以种子为准（先叠 =y，再删 is not set）。为什么不直接读种子：2026-12-07 那次精简把
+# configs/mt7981-6.6.config 里 316 条 BUSYBOX_DEFAULT_* 赋值全删了（它们逐条等于上游
+# package/utils/busybox/config 的默认值，不是本仓库的意图），清单得另找地方钉住。
+f602_busybox_firmware_cmds() {
+  local cfg="$ROOT_REPO/configs/mt7981-6.6.config" fix="$HERE/busybox-applets.txt" sym
+  local on="$WORK/bb.on" off="$WORK/bb.off"
+  if [ ! -r "$fix" ]; then
     printf '%s\n' cat grep awk sed tr cut dd hexdump head tail wc printf ls ln cp mv \
                   find sort uniq env date sleep expr basename dirname seq tee xargs \
                   sha256sum md5sum ash sh uname uptime
     return 0
   fi
-  sed -n 's/^CONFIG_BUSYBOX_DEFAULT_\([A-Z0-9_]*\)=y$/\1/p' "$cfg" | LC_ALL=C sort -u |
-  while read -r sym; do
-    applet=$(printf '%s' "$sym" | tr 'A-Z' 'a-z')
-    case $sym in
-      BB_SYSCTL) applet=sysctl ;;
-      START_STOP_DAEMON) applet=start-stop-daemon ;;
-      TEST1) applet='[' ;;
-      TEST2) applet='[[' ;;
-      # /bin/sh 不是 applet，是 busybox 安装器按这几个开关建的别名链。种子里
-      # SH_IS_ASH=y、BASH_IS_NONE=y → 设备上有 /bin/sh -> busybox、没有 /bin/bash。
-      # ssh 桩是 chroot $FR /bin/sh -c 起的，漏了这条链会让假根阶段全线误判。
-      SH_IS_ASH|SH_IS_BASH|SH_IS_HUSH) applet=sh ;;
-      SH_IS_NONE) applet=_no_such_applet_ ;;
-      BASH_IS_ASH|BASH_IS_BASH|BASH_IS_HUSH) applet=bash ;;
-      BASH_IS_NONE) applet=_no_such_applet_ ;;
-    esac
-    # 交集：非 applet 的开关（LFS/HAVE_*/FEATURE_*/ASH_*…）会自动被滤掉
+  {
+    grep -Ev '^[[:space:]]*(#|$)' "$fix"
+    [ -r "$cfg" ] || return 0
+    sed -n 's/^CONFIG_BUSYBOX_DEFAULT_\([A-Z0-9_]*\)=y$/\1/p' "$cfg" |
+      while read -r sym; do _f602_bb_applet "$sym"; done
+  } | LC_ALL=C sort -u > "$on"
+  if [ -r "$cfg" ]; then
+    sed -n 's/^# CONFIG_BUSYBOX_DEFAULT_\([A-Z0-9_]*\) is not set$/\1/p' "$cfg" |
+      while read -r sym; do _f602_bb_applet "$sym"; done | LC_ALL=C sort -u > "$off"
+  else
+    : > "$off"
+  fi
+  LC_ALL=C comm -23 "$on" "$off"
+}
+
+f602_busybox_applets() {   # f602_busybox_applets <busybox 路径> -> 假根里该链成软链的名字
+  # 固件清单再和这台机器上 busybox --list 求交集（Debian 的 busybox 少编了几个，取交集
+  # 才不会链出指向不存在 applet 的死链）；没交集的那几个走下面的桩。
+  local list applet
+  list=$("$1" --list 2>/dev/null | LC_ALL=C sort -u)
+  f602_busybox_firmware_cmds | while read -r applet; do
     printf '%s\n' "$list" | grep -qxF -- "$applet" || continue
     printf '%s\n' "$applet"
   done
 }
 
-# 种子里编了、但这台编译机的 busybox 没编的 applet（逐个 busybox <名字> 验过：applet not
+# 固件里有、但这台编译机的 busybox 没编的 applet（逐个 busybox <名字> 验过：applet not
 # found）。假根里给它们一个「只往 stderr 报一句、退出 0」的桩：既不会因为编译机的差异把
 # 设备上存在的命令误判成「命令不存在」，也不会假装干活（真跑出结果的命令一律不给桩）。
-# 名单来源：configs/mt7981-6.6.config 里 =y 的 applet 开关 减去 本机 busybox --list。
+# sh / bash / [ / [[ / test 不给桩：它们是判据本身要用的，缺了就该响亮地失败。
+# 本机口径下这份名单是 flock fsync nice ntpd pgrep resize lock（少一个都会露在下面的
+# 「编译机 busybox 少编、假根用桩补的命令」那条 INFO 里）。
 f602_busybox_stub_applets() {
-  printf '%s\n' flock fsync nice ntpd pgrep resize lock
+  local list applet
+  list=$("$1" --list 2>/dev/null | LC_ALL=C sort -u)
+  f602_busybox_firmware_cmds | while read -r applet; do
+    printf '%s\n' "$list" | grep -qxF -- "$applet" && continue
+    case $applet in sh|bash|'['|'[['|test) continue ;; esac
+    printf '%s\n' "$applet"
+  done
 }
 
 # 假根里的 DT 分区节点：路径照抄内核侧的真路径
@@ -1289,8 +1317,9 @@ STUB
 }
 
 # f602_frag_cmds <片段目录> <假根目录>  ->  每行「片段文件<TAB>设备上不存在的东西」
-# 这是为了自曝「设备上根本没有这个命令」那一类坑：od / hostname / mtdinfo / ss 在
-# configs/mt7981-6.6.config 里都是 is not set，片段跑起来只会静默拿到空值，判据就飘了。
+# 这是为了自曝「设备上根本没有这个命令」那一类坑：od / hostname / mtdinfo / ss 都不在
+# busybox-applets.txt 那份固件命令清单里（BUSYBOX_DEFAULT_OD 等在上一轮 .config 里就是
+# is not set），片段跑起来只会静默拿到空值，判据就飘了。
 # 做法：按 ash 的命令分隔符切句（引号内的不算），取每句第一个词，
 # 再拿假根里的 PATH 目录验一遍存在性。
 f602_frag_cmds() {
@@ -1396,11 +1425,22 @@ stage3() {
   fakeroot_build || { _f602_bad '假设备根搭建' 'fakeroot_build 返回非 0'; return 0; }
   if [ ! -x "$FR/bin/busybox" ]; then _f602_bad '假设备根里有可执行 busybox' '没拷进去'; return 0; fi
   _f602_ok '假设备根搭建' "$FR（busybox + Factory/MTD/ubus/uci/env 夹具）"
+  # 固件命令清单本身也要钉一下：busybox-applets.txt 被清空或读不到时，假根里几乎什么
+  # 都没有，「片段调了设备上不存在的东西」会一次性报出几百条 FAIL（把种子里那 316 条
+  # BUSYBOX_DEFAULT_* 删掉的那一版就是这个形状）。反过来，快照里混进没编进镜像的名字，
+  # 那类坑又会静默溜过去。
+  f602_busybox_firmware_cmds > "$WORK/bb.fw"
+  expect_eq '固件命令快照规模合理（快照空了 = 假根里啥都没有，几百条 FAIL 糊一脸）' \
+    'yes' "$([ "$(wc -l < "$WORK/bb.fw")" -ge 100 ] && echo yes || echo "no（$(wc -l < "$WORK/bb.fw") 条）")"
+  expect_eq '固件命令快照不含没编进镜像的 applet（od/xxd/timeout/stat/blockdev/realpath/usleep）' '' \
+    "$(grep -x -e od -e xxd -e timeout -e stat -e blockdev -e realpath -e usleep "$WORK/bb.fw" || true)"
+  no '假根 bin 下的软链数 / 快照条数' \
+    "$(find "$FR/bin" -type l | wc -l) 条软链 / 快照 $(wc -l < "$WORK/bb.fw") 条（差额 = 本机 busybox 没编、给了桩的那几个，加上被后面的脚本桩覆盖掉的 applet）"
   env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin HOME=/root chroot "$FR" /bin/sh -c 'echo ASH_OK; echo hi | tr -d "hi"' > "$WORK/frprobe" 2>&1
   t '假根能跑 busybox ash' grep -q 'ASH_OK' "$WORK/frprobe"
   t '假根里有 /bin/sh（设备上是 busybox 的别名链）' test -L "$FR/bin/sh"
   t '假根里没有 /bin/bash（种子 BASH_IS_NONE=y）' test ! -e "$FR/bin/bash"
-  no '编译机 busybox 少编、假根用桩补的命令' "$(f602_busybox_stub_applets | tr '\n' ' ')"
+  no '编译机 busybox 少编、假根用桩补的命令' "$(f602_busybox_stub_applets "$(command -v busybox)" | tr '\n' ' ')"
   no '假根的 /dev/null' "$_F602_DEVNULL"
   t '假根里 2>/dev/null 不报错' chroot "$FR" /bin/sh -c 'echo hi > /dev/null'
   # 夹具自检（上一版的教训）：判据「读不到就 SKIP」的分支和「夹具根本没造出来」

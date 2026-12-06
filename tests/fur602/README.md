@@ -15,6 +15,7 @@ CI 编出来的只是「看起来能刷」的镜像。这个目录负责回答�
 40-layout-switch.sh 双布局取证 + 改 mtd_layout_label + env 备份/恢复
 50-fetch-firmware.sh 从 Release 取本次产物并强制 sha256 校验
 90-selftest.sh      不上真机也能跑：造一台假 FUR-602（chroot + 命令桩）自测四阶段
+busybox-applets.txt 假根要链出来的命令清单（= 固件里真有的命令）快照，见文件头
 lib.sh              公共封装：地址解析、known_hosts 自愈、dev/devq/devyes/have/mtd_table
 ```
 
@@ -25,6 +26,7 @@ lib.sh              公共封装：地址解析、known_hosts 自愈、dev/devq/
 | 项 | 要求 |
 | :-- | :-- |
 | 编译机 | bash + openssh-client；`00` 会 `ip addr add` 加别名，需要 root |
+| 跑 `90` | root（建 chroot、mknod）+ `busybox`（`apt-get install -y busybox`）+ `python3`（片段级检查用它切 ash 语句）。假根里哪些命令「设备上真有」读 `busybox-applets.txt`，不再依赖 CI 种子里的 `BUSYBOX_DEFAULT_*`（种子已精简成意图种子，那 316 行删掉了） |
 | 可选 | `sshpass`（没配公钥时走密码登录）、`jq`（10 里取 ubus JSON，没有就走 iwinfo 粗判分支） |
 | 设备 | `root@192.168.1.1`，密码 `password`（`FUR602_PASS` 覆盖） |
 | 网络 | 编译机与设备在同一个二层。本机编译机在 `10.0.0.7/24`，设备 lan 是 `192.168.1.1/24`，靠 `00 --lan-side` 加个 `192.168.1.2/24` 别名摸过去 |
@@ -77,16 +79,19 @@ cd tests/fur602
 ## 2. 刷机与两种 Flash 布局
 
 U-Boot 用 **hanwckf/bl-mt798x**，靠环境变量 `mtd_layout_label` 决定下发哪套设备树，
-`ubi` 卷因此有两种大小。CI 一次出两套（`CONFIG_TARGET_MULTI_PROFILE=y`），**互不通用**：
+`ubi` 卷因此有两种大小。两个布局 U-Boot 都认、固件**互不通用**，但 CI 从本版起只出 expand
+一套（`CONFIG_TARGET_MULTI_PROFILE=y` 只加一行 `…_DEVICE_honor_fur-602-expand=y`）：
 
 | `mtd_layout_label` | profile | `ubi` | `IMAGE_SIZE` | 资产名（tag `Immortalwrt-MT7981-6.6`） |
 | :-- | :-- | :-- | :-- | :-- |
-| `default`（env 没设时就是它） | `honor_fur-602` | 0x580000 起 64 MiB | `65536k` | `immortalwrt-mediatek-filogic-honor_fur-602-squashfs-{factory,sysupgrade}.bin` |
-| `expand(114m)` | `honor_fur-602-expand` | 0x580000 起 114 MiB | `116736k` | 同上，多一段 `-expand-` |
+| `default`（env 没设时就是它） | `honor_fur-602` | 0x580000 起 64 MiB | `65536k` | **不再发布**，只有老 tag 上还有 `immortalwrt-mediatek-filogic-honor_fur-602-squashfs-{factory,sysupgrade}.bin`（`50 --all` 会一起下） |
+| `expand(114m)` | `honor_fur-602-expand` | 0x580000 起 114 MiB | `116736k` | 同上，多一段 `-expand-`，**这是本版唯一的镜像** |
 
 习惯说的「144M 大分区」实际可用就是这 114 MiB：同一颗 128 MiB SPI-NAND，
 出厂分区表本身只到 `0x77A0000`，末尾是 NMBM 保留区。
 
+* 停在出厂布局的设备首次刷本固件：直接刷 `*-expand-squashfs-factory.bin`（分区形状就是换），
+  之后日常升级才轮到 sysupgrade。想保出厂 64M 形状就得自己解注释重编一套 default 镜像。
 * **同一布局内升级**：`*-sysupgrade.bin`（LuCI 页面或 `sysupgrade -n`）。sysupgrade
   **复用**已有 ubi 卷（`target/linux/mediatek/image/filogic.mk` 里 `honor_fur-602` 那段
   注释写明了），所以它改不了布局。
@@ -295,7 +300,7 @@ ssh -o UserKnownHostsFile=/dev/null $H 'sh -c "echo hi"'     # host key 每次�
 | :-- | :-- |
 | 1 | 八个脚本 `bash -n` 过、有可执行位、`--help` 通路在 |
 | 2 | `lib.sh` 的地址解析（v4/v6/带端口/`%zone`）、`mtd_table` 偏移取自 DTB、known_hosts 自愈命令拼装、**ssh argv 组装与连接复用收尾**（`sshpass` 只能包在 `ssh` 外面、`Control*` 三件套齐不齐、`F602_CM_ON` 是不是 0/1、`-O exit` 有没有自带 `ControlMaster=no`、假套接字能不能被 `cm_stop` 删掉） |
-| 3 | 造一台假 FUR-602（chroot + busybox 软链 + `ssh` 桩 + `ubus`/`uci`/`fw_printenv`/`iwinfo`/`nft`/`nc`/`dmesg` 桩 + DTB/`/proc/mtd`/i18n/sysfs `device/driver` 夹具），把 10/20/30/40 真跑一遍；阶段 3 单独 1127 行断言（阶段 1/2/4 各 31/88/16 行，全跑 1262 行：`PASS` 1255 / `INFO` 7 / `FAIL` 0 / `SKIP` 0，2026-12-06 加「AP 实际带宽 vs 期望」判据、修掉 survey 解析后连续两次全绿运行实测；片段级条数随 `10` 的运行次数浮动 ±1，本轮两次都是 1030），含 default / expand / env 与镜像不一致 三种布局形态，外加「截获到的每条设备端片段先过 `ash -n`，再查它在设备上不存在」的片段级检查（1030 条）。MAC 来源那条有四形态夹具（`fakeroot_mac_cells on/off/stale/portmac` = 出厂 MAC+有 cell / 随机 MAC+无 cell / 随机 MAC+有 cell / 锚点口出厂但用户口各派一颗单播地址），分别钉住 `PASS`/`SKIP`/`FAIL`/`PASS+note` 四条分支——第四形态专门保证「DSA 换派法」不会被当成故障 |
+| 3 | 造一台假 FUR-602（chroot + busybox 软链 + `ssh` 桩 + `ubus`/`uci`/`fw_printenv`/`iwinfo`/`nft`/`nc`/`dmesg` 桩 + DTB/`/proc/mtd`/i18n/sysfs `device/driver` 夹具），把 10/20/30/40 真跑一遍；阶段 3 单独 1130 行断言（阶段 1/2/4 各 31/88/19 行，全跑 1268 行：`PASS` 1260 / `INFO` 8 / `FAIL` 0 / `SKIP` 0，2026-12-06 连着两次全绿运行实测：一次加「AP 实际带宽 vs 期望」判据、修掉 survey 解析，一次配合 config 精简把 applet 清单换成 `busybox-applets.txt` 快照；片段级条数随 `10` 的运行次数浮动 ±1，本轮两次都是 1030），含 default / expand / env 与镜像不一致 三种布局形态，外加「截获到的每条设备端片段先过 `ash -n`，再查它在设备上不存在」的片段级检查（1030 条）。「设备上有没有这条命令」的集合 = `busybox-applets.txt` 快照 ⊕ 种子里残存的 `BUSYBOX_DEFAULT_*` 增量（种子精简后不再自带这份清单，快照文件头写了重生成配方）；软链数/快照条数、以及本机 busybox 少编改用桩补的命令都落成 `INFO`。MAC 来源那条有四形态夹具（`fakeroot_mac_cells on/off/stale/portmac` = 出厂 MAC+有 cell / 随机 MAC+无 cell / 随机 MAC+有 cell / 锚点口出厂但用户口各派一颗单播地址），分别钉住 `PASS`/`SKIP`/`FAIL`/`PASS+note` 四条分支——第四形态专门保证「DSA 换派法」不会被当成故障 |
 | 4 | 静态约束：不给 bash 内置变量赋值、不带引号的 heredoc 只喂一行展开、设备端不用 gawk 专属函数、不调没编进镜像的 applet、README 交叉引用不漂、`checks.tsv` 一行一条判据（详情里的换行落盘前压平）|
 
 已知**不仿真**的部分（这些只能靠真机）：

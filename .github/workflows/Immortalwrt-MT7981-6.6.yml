@@ -57,8 +57,9 @@ env:
   # 固件包校验：make 之后再在镜像的 .manifest 里确认关键组件真的装进了固件。
   # .config 里 =y 只能证明「被选中」，证明不了「装进了镜像」（被别的包 select 走、
   # 只进了另一个 profile 的 rootfs、依赖拆成 =m 等都会让它悄悄消失）。
-  # 空格分隔，只列关键组件；松紧程度跟随 CONFIG_CHECK。多 profile（default + expand
-  # 两套分区布局）下命中任意一份 .manifest 就算通过，不必两套都装。
+  # 空格分隔，只列关键组件；松紧程度跟随 CONFIG_CHECK。本机型只编 expand（144M 大分区）
+  # 一个 profile，Release 里只有一份 .manifest；哪天把 default 布局加回 configs，这里仍是
+  # 「命中任意一份 .manifest 就算通过」，不必两套都装。
   # = 后面可写版本下限，照抄 manifest 的 <PKG_VERSION>-<PKG_RELEASE>、不要加 r 前缀
   # （sort -V 会把 7.6.7.3-r2 判成比 7.6.7.3-2 更新）；LuCI 包只认 PKG_VERSION。
   # 本 fork（24.10 + 主线 mt76）目前没有需要锁下限的包，全部只要求「出现在清单里」：
@@ -447,11 +448,9 @@ jobs:
           - 🔑 默认密码: password
           - 🏷️ 默认主机名: `AirE-<MAC 后 4 位>`（后缀取 **WAN 侧** 那颗出厂 MAC：fur-602 是 `Factory` 分区 @0x24 的 `08:84:fb:0e:2a:a4`，即 `AirE-2AA4`，与机身铭牌一致。首次开机由 uci-defaults 现场 `mtd_get_mac_binary` 读出来，不写死在镜像里；不能取物理 LAN 口那颗 —— 这块板 u-boot 环境里的 `ethaddr` 是它自己摇出来的（本地管理位为 1），内核因此每次开机给交换机 CPU 口再摇一个随机 MAC，后缀会跟着重启一起变。细节见 README。仅首次开机生效一次，之后自行改名不会被覆盖；前缀换过两代（`AP-` → `Air-` → `AirE-`），老镜像留下的 `AP-<同一后缀>` 与 `Air-<四位十六进制>` 会在刷机后自动改名）
           - 🌐 默认网络形态: **普通路由器**（没有做纯 AP 化）。按 `board.d/02_network` 的出厂划分 `ucidef_set_interfaces_lan_wan "lan1 lan2 lan3" wan`：`wan` 是 DSA 逻辑口（`&switch` 的 `port@0`）、`lan` 是 `br-lan`（成员 `lan1 lan2 lan3`，分别是 `port@3`/`port@2`/`port@1`），`lan` 静态 `192.168.1.1`、DHCP/DNS 照常开启，刷机后直接访问 http://192.168.1.1。注意 24.10 走内核 DSA，口名与 hanwckf 那套 5.4 老固件（swconfig + CPU 口上的 VLAN 子接口）完全不同，老脚本要改
-          - 📦 两种 Flash 布局同时出镜像，对应 bl-mt798x U-Boot 环境变量 `mtd_layout_label` 的两个取值：
-            - `default` → profile `honor_fur-602`：`ubi` 分区 @0x580000，64 MiB（`IMAGE_SIZE := 65536k`）
-            - `expand(114m)` → profile `honor_fur-602-expand`：`ubi` 分区同起点，扩到 114 MiB（`IMAGE_SIZE := 116736k`）。习惯说的「144M 大分区」实际可用就是这 114 MiB —— 同一颗 128 MiB 颗粒，末尾 `Tracebak`/`foxfs` 与 NMBM 预留占掉了剩下的空间
-            - 两个 profile 各自产出 `*-factory.bin`（整分区刷写包）与 `*-squashfs-sysupgrade.bin`
-          - 🔁 刷机与升级：同一个布局内日常升级用 `*-squashfs-sysupgrade.bin`；**换布局必须重刷 `*-factory.bin`**（进 bl-mt798x 的网页 failsafe：`http://192.168.1.1`，上传 factory.bin 时在下拉里选目标布局，页面会顺手 `fw_setenv mtd_layout_label` 并 `saveenv`）。从 hanwckf 老固件首次升到 expand 需要 `sysupgrade -F` 跳过镜像兼容性检查
+          - 📦 只出 **144M 大分区（expand）** 一套镜像：profile `honor_fur-602-expand`，`ubi` 分区 @0x580000 起、扩到 114 MiB（`IMAGE_SIZE := 116736k`），产出 `*-factory.bin`（整分区刷写包）与 `*-squashfs-sysupgrade.bin`。习惯说的「144M 大分区」实际可用就是这 114 MiB —— 同一颗 128 MiB 颗粒，末尾 `Tracebak`/`foxfs` 与 NMBM 预留占掉了剩下的空间。出厂 64M 布局（`mtd_layout_label=default`，`ubi` 64 MiB）本版不再编译：它只在「刷回出厂分区形状」时用得上，而换布局本来就要重刷 factory.bin，U-Boot 两个布局都还认。想要就在 `configs/mt7981-6.6.config` 里把 `CONFIG_TARGET_DEVICE_mediatek_filogic_DEVICE_honor_fur-602=y` 那行的注号去掉
+          - 🔁 刷机与升级：日常升级用 `*-squashfs-sysupgrade.bin`（同布局原地升级）；**从出厂布局（default）换到 expand 必须重刷 `*-factory.bin`**（进 bl-mt798x 的网页 failsafe：`http://192.168.1.1`，上传 factory.bin 时在下拉里选目标布局，页面会顺手 `fw_setenv mtd_layout_label` 并 `saveenv`）。从 hanwckf 老固件首次升到 expand 需要 `sysupgrade -F` 跳过镜像兼容性检查
+          - 🧩 ATF 只编 MT7981 的 BL2（`*mt7981-ram-ddr3-bl2.bin` / `*mt7981-ram-ddr4-bl2.bin`，UART 救砖时按内存颗粒挑一个）：FUR-602 是 MT7981，mt7986/mt7988 的变体在 configs 里显式关掉，省 5 次 TF-A 交叉编译
           ### 🧊 固件版本
           - 固件内核版本：${{ env.VERSION_KERNEL }}
           - 已校验固件组件：${{ env.RELEASE_PACKAGES_INFO }}

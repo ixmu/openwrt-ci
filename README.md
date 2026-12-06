@@ -55,15 +55,22 @@
 24.10 走的是内核 DSA：交换机每个端口都是一个独立 netdev，**口名与 hanwckf 那套 5.4 老固件
 （`swconfig` + CPU 口上的 VLAN 子接口）完全不同**，老脚本和 LuCI 里的口名都要按新写法换。
 
-### 两种 Flash 布局
+### Flash 布局：只编 144M 大分区
 
 U-Boot 用 **hanwckf/bl-mt798x**，它靠环境变量 `mtd_layout_label` 决定设备树里的 `ubi` 卷有多大。
-本仓库一次编出两套布局的固件（`CONFIG_TARGET_MULTI_PROFILE=y`），两份**互不通用**：
+两个布局它都认，但本仓库从本版起**只编 expand 一套**（`CONFIG_TARGET_MULTI_PROFILE=y` 加一行
+`CONFIG_TARGET_DEVICE_mediatek_filogic_DEVICE_honor_fur-602-expand=y`），两套固件本来就**互不通用**：
 
-| `mtd_layout_label` | profile | `ubi` 卷 | `IMAGE_SIZE` |
-| :-- | :-- | :-- | :-- |
-| `default` | `honor_fur-602` | 0x580000 起，64 MiB | `65536k` |
-| `expand(114m)` | `honor_fur-602-expand` | 0x580000 起，114 MiB | `116736k` |
+| `mtd_layout_label` | profile | `ubi` 卷 | `IMAGE_SIZE` | 本仓库 |
+| :-- | :-- | :-- | :-- | :-- |
+| `default` | `honor_fur-602` | 0x580000 起，64 MiB | `65536k` | 不编 |
+| `expand(114m)` | `honor_fur-602-expand` | 0x580000 起，114 MiB | `116736k` | **只编这个** |
+
+少编一套换来什么、代价是什么，摆在这里：固件目录和 Release 资产少一半名字，发版清理清单、
+`.manifest` 校验、真机验收都只看一套，也不再出现「拿错另一套的 sysupgrade 去升级」；代价是
+出厂 64M 布局的镜像不再发布，要刷回出厂分区形状就自己把 `configs/mt7981-6.6.config` 里
+`# CONFIG_TARGET_DEVICE_mediatek_filogic_DEVICE_honor_fur-602=y` 那行的注号去掉重编（同一份
+rootfs 再打一遍镜像，多一套 factory/sysupgrade 资产），或者一直用 factory.bin 停在 expand。
 
 **「144M 大分区」实际可用是 114 MiB**，别按名字里的 144 去理解：同一颗 128 MiB 颗粒，
 出厂分区表本身只到 `0x77A0000`（约 119.6 MiB），末尾 8 MiB 出头是 NMBM 的保留区；
@@ -72,7 +79,8 @@ expand 布局把 `Tracebak` 和 `foxfs` 并进 `ubi`：卷长 `0x7200000` = 114 
 
 ### 分区表
 
-两种布局共用 `mt7981b-honor-fur-602.dtsi` 里的前半段，只有 `ubi` 往后不同：
+两套布局共用 `mt7981b-honor-fur-602.dtsi` 里的前半段，只有 `ubi` 往后不同。出厂布局的 DTB
+仍在源码树里（U-Boot 两个布局都要能起），只是本仓库不再编出它的镜像：
 
 | 偏移 | 大小 | 标签 | 备注 |
 | :-- | :-- | :-- | :-- |
@@ -82,8 +90,8 @@ expand 布局把 `Tracebak` 和 `foxfs` 并进 `ubi`：卷长 `0x7200000` = 114 
 | `0x360000` | 128 KiB | `Trace` | |
 | `0x380000` | 2 MiB | `FIP` | 只读，U-Boot 本体 |
 | `0x580000` | 64 / 114 MiB | `ubi` | 随布局不同，`compatible = "linux,ubi"` |
-| `0x4580000` | 128 KiB | `Tracebak` | **仅 default 布局** |
-| `0x45a0000` | 50 MiB | `foxfs` | **仅 default 布局**，expand 下这两个分区被 `ubi` 吃掉 |
+| `0x4580000` | 128 KiB | `Tracebak` | **仅出厂 default 布局**，expand 下被 `ubi` 吃掉。本仓库不编 default 镜像，这两格只当出厂分区形状参考 |
+| `0x45a0000` | 50 MiB | `foxfs` | 同上，**仅出厂 default 布局** |
 
 ### 固件产物与文件名
 
@@ -92,23 +100,28 @@ expand 布局把 `Tracebak` 和 `foxfs` 并进 `ubi`：卷长 `0x7200000` = 114 
 所以镜像名带版本前缀（`include/image.mk` 的 `IMG_PREFIX`）：
 
 ```
-immortalwrt-24.10-snapshot-r<rev>-<sha>-mediatek-filogic-honor_fur-602-squashfs-factory.bin
-immortalwrt-24.10-snapshot-r<rev>-<sha>-mediatek-filogic-honor_fur-602-squashfs-sysupgrade.bin
 immortalwrt-24.10-snapshot-r<rev>-<sha>-mediatek-filogic-honor_fur-602-expand-squashfs-factory.bin
 immortalwrt-24.10-snapshot-r<rev>-<sha>-mediatek-filogic-honor_fur-602-expand-squashfs-sysupgrade.bin
 ```
 
-外加两份 `-initramfs.itb`（U-Boot 里直接 `bootm` 试启用）、`.manifest`、`sha256sums`。
+外加一份 `-initramfs-kernel.bin`/`-initramfs.itb`（U-Boot 里直接 `bootm` 试启用）、`.manifest`、
+`sha256sums`，以及 MT7981 的两颗 BL2 `*-mt7981-ram-ddr3-bl2.bin` / `*-mt7981-ram-ddr4-bl2.bin`
+（UART 救砖按内存颗粒挑一个；FUR-602 颗粒类型没实测，DDR3/DDR4 各留一份）。
+configs 里 mt7986/mt7988 的五个 TF-A 变体被显式关掉，省 5 次交叉编译。
 换版本后旧文件名会被发版后的清理步骤删掉，这是正常现象。不想要版本前缀就把那四行 `CONFIG_*` 从
 `configs/mt7981-6.6.config` 里删掉，名字会退回 `immortalwrt-mediatek-filogic-…`。
 
 ### 刷机与升级
 
-- 同一个布局内日常升级：`sysupgrade` 上 `*-squashfs-sysupgrade.bin`（LuCI 或 `sysupgrade -n`）。
-- **换布局必须重刷 `*-factory.bin`**：进 bl-mt798x 的网页 failsafe（`http://192.168.1.1`），
-  上传对应布局的 factory.bin，页面下拉里选目标布局时会顺手 `fw_setenv mtd_layout_label` 再 `saveenv`。
-  命令行改法：`fw_setenv mtd_layout_label 'expand(114m)' && fw_printenv mtd_layout_label`。
+- 日常升级：`sysupgrade` 上 `*-expand-squashfs-sysupgrade.bin`（LuCI 或 `sysupgrade -n`），
+  前提是设备当前就跑在 expand 布局上。
+- **出厂布局（default）的设备首次刷本固件必须刷 `*-expand-squashfs-factory.bin`**：进 bl-mt798x
+  的网页 failsafe（`http://192.168.1.1`），上传 factory.bin 并在下拉里选 expand，页面会顺手
+  `fw_setenv mtd_layout_label 'expand(114m)'` 再 `saveenv`；用 sysupgrade 跨布局刷会把旧分区形状
+  和新的 `ubi` 卷长搅在一起。命令行改法：
+  `fw_setenv mtd_layout_label 'expand(114m)' && fw_printenv mtd_layout_label`。
 - 从 hanwckf 的老固件（分区形状不同）首次升到 expand，需要 `sysupgrade -F` 跳过镜像兼容性检查。
+- 设备还停在出厂 64M 布局、又不想动分区形状：本仓库不再发布 default 镜像，自己解注释重编一套即可。
 - rootfs 固定是 squashfs-on-UBI，`KERNEL_IN_UBI := 1`，`ubinize` 参数 `BLOCKSIZE=128k` / `PAGESIZE=2048` / `-E 5`。
 
 ### 默认主机名 `AirE-<MAC 后 4 位>`
@@ -170,7 +183,8 @@ cd tests/fur602
 
 - 刷机口接 WAN 还是 LAN 都行，但 24.10 的 firewall4 在 wan 区 `input` 默认 REJECT，
   **dropbear 只听 lan 侧**，直连 WAN 口 ssh 不进去（详见工装 README §0）。
-- 两套布局要分别验：`--expect default` / `--expect expand`；`40-layout-switch.sh` 负责切布局
+- 本固件只有 expand 一套镜像，日常用 `--expect expand`；设备还停在出厂布局时先用
+  `--expect default` 取证（工装按设备现状判，两套数都留着）。`40-layout-switch.sh` 负责切布局
   和 env 备份/恢复（u-boot env 只有 1 个副本，写坏了没得回退）。
 - 刷完必然看到的 4 条行为变化（443 不听、`br-lan` 的 MAC 每次开机漂移、口名换 DSA、
   `mtd_layout_label` 出厂未设即 default）列在工装 README §6，不是 bug。
@@ -246,14 +260,21 @@ cd tests/fur602
   `scripts/immortalwrt.sh` 变动才会重新编译，改文档不会白烧一次构建。
   `scripts/prune-release-assets.sh` 故意不列：它只影响发版最后一步的清理，不影响镜像内容。
 - 机型靠 config 里的 `CONFIG_TARGET_BOARD` / `CONFIG_TARGET_SUBTARGET` 两行识别（工作流用它们拼缓存 key
-  和产物目录名）。**完整 dump 常常自带这两行**，再在文件头补一份就会出现重复；工作流只取第一条。缺这两行时
-  构建会直接失败并提示。
-- 选哪两个 profile 是由 `CONFIG_TARGET_MULTI_PROFILE=y` 加两行
-  `CONFIG_TARGET_DEVICE_mediatek_filogic_DEVICE_honor_fur-602{,-expand}=y` 决定的。完整 dump 里还有一整块
-  旧式单 profile 符号的镜像 `# CONFIG_TARGET_mediatek_filogic_DEVICE_<机型> is not set`（每台机器都有一条，
-  在 `MULTI_PROFILE=y` 下全是死符号，也不参与配置校验）。本机型的两条已从 dump 里删掉，这样按机型名搜
-  config 时先命中的是真正的 `=y` 行而不是「is not set」；下次重跑 `make defconfig` 它们会被补回来，
-  属于正常现象，不在意搜索观感就随它去。
+  和产物目录名），这两行在任何一份 `.config` 里都自带，缺了构建会直接失败并提示。
+- 编哪几个 profile 由 `CONFIG_TARGET_MULTI_PROFILE=y` 加一行
+  `CONFIG_TARGET_DEVICE_mediatek_filogic_DEVICE_honor_fur-602-expand=y` 决定；出厂 default 布局的那一行以
+  注释形式留在原地，想两套一起出就解注释。完整 dump 里还有一整块旧式单 profile 符号的镜像
+  `# CONFIG_TARGET_mediatek_filogic_DEVICE_<机型> is not set`（每台机器都有一条，在 `MULTI_PROFILE=y`
+  下全是死符号，也不参与配置校验），本文件连它一起删了，按机型名搜 config 时先命中的是真正的 `=y` 行。
+- `configs/mt7981-6.6.config` 是**意图种子而不是 defconfig dump**（文件头写明依据与回填方法）：
+  上一版 6947 行（901 条赋值 + 6046 条 `is not set`），这一版只剩 319 条赋值 + 26 条刻意保留的
+  负向行。删掉的 6601 行逐条对过源码里的默认值定义（`Config-kernel.in`/`Config-build.in`/
+  `Config-images.in`、busybox `Config-defaults.in`、hostapd/gnutls/openconnect/fstools/openssl/
+  wolfssl/dropbear 的 `Config.in`），构建结果应当不变。好处是上游改默认值不会被这里钉死、
+  `CONFIG_CHECK: strict` 不再被 `CONFIG_DEFAULT_*` 那 46 条抄写绊倒，冷启动时也少抄几千行。
+  busybox 的 applet 开关（316 条 `BUSYBOX_DEFAULT_*`）同属「源码默认就开」那一批，一起删了；
+  `tests/fur602/90-selftest.sh` 造假根时要的那份「固件里真有哪些命令」清单因此挪到
+  `tests/fur602/busybox-applets.txt`（同口径快照，文件头带重生成配方）。
 - `ncipollo/release-action` 的 `replacesArtifacts` 默认 `true`：同 tag 反复发版时同名资产会被替换。
   但 `removeArtifacts` 默认 `false`，**本次没再产出的资产会永远留在同一个 Release 里**（换过机型留下的
   `360-t7` 之类就是这么堆出来的），所以最后一步用 `scripts/prune-release-assets.sh` 拿本次固件目录当清单，
@@ -285,6 +306,22 @@ cd tests/fur602
   对一遍锚点。登录页回到 argon 原版外观：logo、主机名、`Powered by LuCI` + 版本号的页脚都会显示，
   标签页标题也照旧是「主机名 - 登录 - LuCI」。想取回：
   `git show 92f2ac8:scripts/argon-huawei-login.sh`（华为版）、`git show 09ccd00:scripts/argon-login-clean.sh`（窄版）。
+- **只编 144M 大分区（expand）一套镜像，`configs/mt7981-6.6.config` 同时从完整 defconfig dump
+  精简成「意图种子」**。default 布局的 profile 从 config 里去掉（注释行留在原地，解注释即回），
+  出厂 64M 那套镜像从此不在 Release 里出现；换布局本来就要重刷 factory.bin，U-Boot 两个布局都还认，
+  少编一套只是少一半镜像产物，不影响救砖与回退路径。config 侧删的是同一轮构建里可以证明「kconfig
+  会算出同一个值」的行：6025 条 `# …… is not set`、46 条 `CONFIG_DEFAULT_*`（filogic/target.mk 的
+  DEFAULT_PACKAGES 抄写）、target.mk/工具链派生符号、349 条源码默认就开的 `BUSYBOX_DEFAULT_*`
+  （316）与 `OPENSSL_WITH_*`/`WOLFSSL_HAS_*`/`DROPBEAR_*` 包子选项、16 条父包没选中的死符号；
+  901 条赋值 + 6046 条负向 → 319 + 26。理由有三条：
+  `CONFIG_CHECK: strict` 会被 `CONFIG_DEFAULT_*` 那批抄写绊倒；把包子选项钉死会让上游的版本升级
+  悄悄改不掉；几千行 dump 让真正的定制点看不见。ATF 只留 MT7981 的两颗 BL2，mt7986/mt7988 的五个
+  变体显式写成 `is not set`（它们的 Makefile 里有 `DEFAULT := TARGET_mediatek_filogic`，光删 `=y`
+  会被默认值拉回来），一次构建少 5 遍 TF-A 交叉编译。删掉的 applet 开关让 `90-selftest.sh` 的假设备根
+  失去命令清单，同一笔改动里把清单落成 `tests/fur602/busybox-applets.txt` 快照，并在种子里显式
+  钉住 `# CONFIG_BUSYBOX_CUSTOM is not set`（它一旦被点着，快照和「设备端有没有这条命令」的判据都会失真）。
+  回归判据：新 `.manifest` 与上一轮只差 profile 少一套，包列表逐字不变。
+
 - **默认主机名前缀换成了 `AirE-`**（`AP-` → `Air-` → `AirE-`，第三代：`Air-` 是随华为界面那套定制一起
   取得的名，定制废弃后前缀也换个形状）。
   注入的 uci-defaults 认这三代自家形状：刷机或保配置升级时，空值/出厂名、`AP-<本机后缀>`、
@@ -336,8 +373,9 @@ cd tests/fur602
 
 1. 首先要登录 GitHub 账号，然后 Fork 此项目到你自己的 GitHub 仓库
 2. 修改 `configs` 目录里对应文件添加或删除插件，或者上传自己的 `xx.config` 配置文件。
-   MT7981 那份是完整 defconfig dump，可以直接拿自己 `make menuconfig` 之后的
-   `./scripts/diffconfig.sh` 输出整份替换（替换后确认 `CONFIG_TARGET_BOARD`/`CONFIG_TARGET_SUBTARGET` 还在）
+   两份 config 都接受精简写法（只写与默认值不同的行），所以可以直接拿自己 `make menuconfig`
+   之后的 `./scripts/diffconfig.sh` 输出整份替换（替换后确认 `CONFIG_TARGET_BOARD`/`CONFIG_TARGET_SUBTARGET`
+   还在）。MT7981 那份就是精简种子，文件头列了它删了哪几类行、以及回填时要手工补回的 26 条负向行
 3. 插件对应名称及功能请参考恩山网友帖子：[Applications 添加插件应用说明](https://www.right.com.cn/forum/thread-3682029-1-1.html)
 4. 如需修改默认 IP、添加首次开机脚本等，加到 `scripts/immortalwrt.sh` 这类 diy 脚本里。
    它们只改源码树里的文件、不碰 `.config`，而且是在 **`make defconfig` 之前**跑的；
