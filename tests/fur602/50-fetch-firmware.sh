@@ -131,12 +131,16 @@ while IFS= read -r name; do
        -o "$DEST/$name" "$url" || { echo "  下载失败：$name" >&2; exit 1; }
   downloaded="$downloaded$name"$'\n'
   kinds="$kinds $kind"
-done < <(printf '%s' "$names")
+done < <(printf '%s\n' "$names")   # 必须补尾换行：jq 的最后一行资产名不带 \n，
+                                    # read 拿不到它就等于「静默少一个资产」——实测少的是
+                                    # sha256sums（它排在最后），于是下面直接报「Release 里没有」
 
 # 少一套就是发版出问题了，明说，别默默少文件
 missing=''
 for k in factory-default factory-expand sysupgrade-default sysupgrade-expand sha256sums; do
-  case "$kinds" in *" $k "*) : ;; *) missing="$missing $k" ;; esac
+  # kinds 是一路 " 追加" 出来的，末位没有尾随空格；两侧都补上空格再比，
+  # 否则「最后一个下成功的资产」永远被判成缺失（实测 sysupgrade-default 明明下回来了）。
+  case " $kinds " in *" $k "*) : ;; *) missing="$missing $k" ;; esac
 done
 if [ -n "$missing" ]; then
   echo "这几个必取资产在 Release 里没有：$missing（构建可能没出这两个 profile，或资产被清理脚本删了）" >&2
