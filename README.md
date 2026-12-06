@@ -26,7 +26,8 @@
   [CI 构建说明 → 固定行为](#固定行为)。
 - 固件源码：
   - [ixmu/immortalwrt](https://github.com/ixmu/immortalwrt) @ `openwrt-24.10` —— MT7981 / FUR-602
-    （内核 6.6，无线走主线 mt76。它就是 immortalwrt/immortalwrt 的 fork，追上游点页面上的 "Sync fork"）
+    （内核 6.6，无线走主线 mt76。它就是 immortalwrt/immortalwrt 的 fork，追上游用 rebase，
+    见[历史沿革](#历史沿革-)）
   - [LiBwrt/openwrt-6.x](https://github.com/LiBwrt/openwrt-6.x) @ `25.12-nss` —— IPQ60xx
   - 上游参考：[immortalwrt](https://github.com/immortalwrt/immortalwrt)、云编译写法参考 [haiibo/OpenWrt](https://github.com/haiibo/OpenWrt)
 
@@ -322,15 +323,25 @@ cd tests/fur602
   [Releases](https://github.com/ixmu/openwrt-ci/releases) 上手动删掉旧 tag 的 Release。
 - **固件源码从 `ixmu/immortalwrt-24.10@main` 迁到 `ixmu/immortalwrt@openwrt-24.10`**（2026-12-06）。
   原仓库是独立仓库（不是 fork），靠自带的 `.github/workflows/sync-upstream.yml` 每天把上游
-  `openwrt-24.10` merge 进来；新仓库本身就是 ImmortalWrt 的 fork，那 75 行 workflow 一并删掉，
-  追上游改点页面上的 **"Sync fork"**。用它之前确认 fork 的**默认分支**已经设成 `openwrt-24.10`
-  （Settings → Branches）：按钮只处理默认分支，留在 `master` 上就看不到我们这条分支落后了多少。
+  `openwrt-24.10` merge 进来；新仓库本身就是 ImmortalWrt 的 fork，那 75 行 workflow 一并删掉。
+  追上游用 rebase，**不要点页面上的 "Sync fork"**：这条分支同时是上游 PR 的 head 分支，而那个
+  按钮只会做 merge，同步一次就往 PR 里灌一笔与 FUR-602 无关的 merge commit。
+  ```bash
+  git fetch upstream openwrt-24.10
+  git rebase upstream/openwrt-24.10        # 上游已有自家改动时会自动丢掉那几笔
+  git push --force-with-lease origin openwrt-24.10
+  ```
+  要在页面上看到「落后多少」，先确认 fork 的**默认分支**已设成 `openwrt-24.10`
+  （Settings → Branches），否则比较的是 `master`。
   连带影响两条：`SOURCE_REPO` 和 `REPO_BRANCH` 都进了工具链缓存的 mixkey，迁移后的第一次构建
   会冷启动重编工具链；`SOURCE_REPO` 又是 artifact zip 的名字前缀，于是
   `immortalwrt-24.10-firmware-*` 变成 `immortalwrt-firmware-*`。镜像文件名不受影响（来自
   `CONFIG_VERSION_DIST` + `VERSION_NUMBER`，仍是 `immortalwrt-24.10-snapshot-mediatek-filogic-*`），
-  上文[固件产物与文件名](#固件产物与文件名)那串名字照旧。同一批 FUR-602 改动另外以 3 笔签名
-  提交发往上游：<https://github.com/immortalwrt/immortalwrt/pull/2541>。
+  上文[固件产物与文件名](#固件产物与文件名)那串名字照旧。同一批 FUR-602 改动以 3 笔签名提交
+  发往上游：<https://github.com/immortalwrt/immortalwrt/pull/2542>，head 就是本仓库编译的这条
+  `openwrt-24.10`。先前从临时分支 `codex/fur602-mt7981` 发的
+  [#2541](https://github.com/immortalwrt/immortalwrt/pull/2541) 与它逐字节相同（两个分支的 tree
+  都是 `93fc5669aa`），已关闭并删掉那条分支——不另养一份没人编译的副本。
 - `scripts/ap-lag-probe.sh` 是当时排查「下挂设备连内网其它机器掉线」留下的只读取证脚本
   （七个物理口 MIB 增量、PPE 表项、无线 assoc/deauth 计数、ping 网关，十几秒跑完）。
   现在没有东西调用它，还能手工用：
