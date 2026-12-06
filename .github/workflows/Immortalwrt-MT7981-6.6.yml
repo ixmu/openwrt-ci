@@ -34,11 +34,9 @@ permissions:
   contents: write
 
 env:
-  REPO_URL: https://github.com/ixmu/immortalwrt-mt798x.git
-  # mtk-wappd / mtk-bndstrg（802.11k/v/r + IAPP）已合入 openwrt-21.02。
-  # 想临时验证别的分支，用「Run workflow」里的 repo_branch 输入覆盖，不用再改这里。
-  REPO_BRANCH: ${{ github.event.inputs.repo_branch || 'openwrt-21.02' }}
-  CONFIG_FILE: configs/mt7981-5.4.config
+  REPO_URL: https://github.com/ixmu/immortalwrt-24.10
+  REPO_BRANCH: main
+  CONFIG_FILE: configs/mt7981-6.6.config
   DIY_SCRIPT: scripts/immortalwrt.sh
   CACHE_TOOLCHAIN: true
   UPLOAD_BIN_DIR: false
