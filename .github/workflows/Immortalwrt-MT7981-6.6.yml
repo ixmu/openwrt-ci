@@ -16,7 +16,9 @@ on:
       - .github/workflows/Immortalwrt-MT7981-6.6.yml
       - configs/mt7981-6.6.config
       - scripts/immortalwrt.sh
-      # diy 脚本会调用同目录的 argon 登录页补丁，改它们同样影响编译产物
+      # argon 登录页补丁（华为风格登录页美化）目前无人调用：`16346b2` 起 diy 脚本被精简，
+      # 只剩主机名注入。这两个文件先留在仓库里以备恢复，仍列进 paths 是为了将来接回去之后
+      # 改样式能自动触发构建；确认长期不用就连同这两行一起删掉。
       - scripts/argon-huawei-login.sh
       - scripts/argon-huawei-login.css
       # scripts/prune-release-assets.sh 故意不列在这里：它只影响发版最后一步的清理，
@@ -48,46 +50,46 @@ env:
   # 固件包校验：make 之后再在镜像的 .manifest 里确认关键组件真的装进了固件。
   # .config 里 =y 只能证明「被选中」，证明不了「装进了镜像」（被别的包 select 走、
   # 只进了另一个 profile 的 rootfs、依赖拆成 =m 等都会让它悄悄消失）。
-  # 空格分隔，只列关键组件；松紧程度跟随 CONFIG_CHECK。
-  # = 后面是版本下限，只在“新行为必须被守住”时才抬，抬一次就等于要求镜像里带上那次改动：
-  #   mtk-wappd 7.6.7.3-2       前台模式(-n) + 只轮询已存在的接口，进程风暴修复
-  #   mtk-bndstrg 7.6.7.3-3     “自动信道会让 band steering 静默失效”的守卫
-  #   mtwifi-cfg 1-7            802.11k/11v 默认开启：DAT 默认值 RRMEnable=1、WNMEnable=1；
-  #                             1-7 还带出厂信道/带宽（2g 固定 6/HE20、5g 固定 149/HE80，
-  #                             真机卡顿的根因，细节见 README「出厂信道与带宽」一节）
-  #   luci-app-mtwifi-cfg 2     同上，LuCI 里 802.11v 默认勾上，保存时不会写回 ieee80211v=0
-  #   wifi-dats 2               出厂 DAT 里同步写上 WNMEnable=1
-  # 工具链缓存或旧 ipk 混进来就会静默回退成“能发版但设备照旧发烧”，这里直接变红。
-  # mtwifi-cfg 也在名单里：漫游守护进程是靠它的
-  # mtwifi_restart_roaming_daemons() 在 wifi reload 后重新登记的。
-  # 版本必须照抄 manifest 里的写法 <PKG_VERSION>-<PKG_RELEASE>，不要加 r 前缀：
-  # sort -V 会把 7.6.7.3-r2 判成比 7.6.7.3-2 更新，真装对了也报“版本不达标”，
-  # strict 下白跑一趟编译。（`base-files - 1-r0-<rev>` 里那个 r 来自 revision 字符串本身。）
-  # LuCI 包例外：luci.mk 里是 `VERSION := $(PKG_VERSION)`，抬 PKG_RELEASE 不会出现在清单上，
-  # 想让 LuCI 侧的改动在 manifest 里可见只能抬 PKG_VERSION（所以写 luci-app-mtwifi-cfg=2）。
-  # 不带 =版本 的条目只要求「出现在镜像清单里」，用来守住整块功能有没有被悄悄裁掉：
-  #   openconnect / vpnc-scripts / luci-proto-openconnect
-  #                           VPN 客户端（TLS 后端取 GnuTLS）；vpnc-scripts 是它拿路由的脚本
-  #   kmod-wireguard / wireguard-tools / luci-proto-wireguard / luci-app-wireguard
-  #                           WireGuard 全家。kmod-wireguard 在这个 fork 的
-  #                           package/kernel/linux/modules/netsupport.mk 里定义，没有内核版本门槛，
-  #                           .ko 直接取自内核树（上次发布的镜像里 kmod-wireguard 5.4.284-1 就在），
-  #                           点名它是防着以后换内核 / 裁配置时静默掉出去
-  #   default-settings-chn / zoneinfo-asia
-  #   luci-i18n-base-zh-cn / luci-i18n-wireguard-zh-cn
-  #                           中文支持：默认设置 + 时区数据 + LuCI 翻译包。zoneinfo 是
-  #                           mediatek 目标 DEFAULT_PACKAGES 顺手带的，configs 里也显式写了，
-  #                           两头都点名免得哪天下游把它裁了、界面时间悄悄变 UTC。翻译包只要
+  # 空格分隔，只列关键组件；松紧程度跟随 CONFIG_CHECK。多 profile（default + expand
+  # 两套分区布局）下命中任意一份 .manifest 就算通过，不必两套都装。
+  # = 后面可写版本下限，照抄 manifest 的 <PKG_VERSION>-<PKG_RELEASE>、不要加 r 前缀
+  # （sort -V 会把 7.6.7.3-r2 判成比 7.6.7.3-2 更新）；LuCI 包只认 PKG_VERSION。
+  # 本 fork（24.10 + 主线 mt76）目前没有需要锁下限的包，全部只要求「出现在清单里」：
+  #   kmod-mt7915e / mt7981-wo-firmware / wpad-openssl
+  #                           无线三件套，缺一样设备就直接没 Wi-Fi。24.10 这一支走主线
+  #                           mt76，hanwckf 那套闭源 mtk-wappd / mtk-bndstrg / mtwifi-cfg /
+  #                           wifi-dats 在本 fork 里根本不存在（git ls-files 查无此包），
+  #                           老名单连同 7.6.7.3-2 / 1-7 那些版本下限一起作废。
+  #                           EEPROM 由 DTS 的 nvmem cell 从 Factory 分区读，不需要 wapp。
+  #   uboot-envtools / ubi-utils / nand-utils / kmod-mtd-rw / fitblk
+  #                           NAND + bl-mt798x 布局的运维底子：切布局要写 mtd_layout_label
+  #                           （uboot-envtools，参数见 package/boot/uboot-envtools/files/
+  #                           mediatek_filogic）、扩容要 resize（ubi-utils）、failsafe 下读
+  #                           写 env 要 mtd 可写（nand-utils / kmod-mtd-rw）、itb 找 UBI 卷
+  #                           靠 fitblk。这几样掉了就只剩「能开机但没法折腾」。
+  #   firewall4 / nftables-json
+  #   openconnect / vpnc-scripts / kmod-wireguard / wireguard-tools /
+  #   luci-proto-openconnect / luci-proto-wireguard
+  #                           VPN：openconnect 的 TLS 后端取 GnuTLS，vpnc-scripts 是它拿
+  #                           路由的脚本；kmod-wireguard 在 fork 的
+  #                           package/kernel/linux/modules/netsupport.mk 里定义、无内核版本
+  #                           门槛，点名它是防着以后换内核 / 裁配置时静默掉出去。
+  #                           （luci-app-wireguard 与它的 -zh-cn 本配置没选，故不入名单）
+  #   px5g-standalone        uhttpd 自签证书，掉了首次开 HTTPS 会失败
+  #   default-settings-chn / zoneinfo-asia / luci-i18n-base-zh-cn
+  #                           中文支持：默认设置 + 时区数据 + LuCI 核心页翻译包。zoneinfo
+  #                           平时是 mediatek 目标 DEFAULT_PACKAGES 顺手带的、翻译包只要
   #                           CONFIG_LUCI_LANG_zh_Hans 掉回去就整批消失、界面变回英文，
-  #                           编译一点错都不报，所以必须在清单里点名（base 覆盖 luci-mod-*
-  #                           核心页面，其余应用的 -zh-cn 由 configs 里的 defconfig 校验兜底）。
+  #                           两种情况编译都不报错，所以必须在清单里点名（各应用的 -zh-cn
+  #                           由 configs 里的 defconfig 校验兜底）。
   RELEASE_CHECK_PACKAGES: >-
-    mtk-wappd=7.6.7.3-2 mtk-bndstrg=7.6.7.3-3 mtwifi-cfg=1-7
-    luci-app-mtwifi-cfg=2 wifi-dats=2
+    kmod-mt7915e mt7981-wo-firmware wpad-openssl
+    uboot-envtools ubi-utils nand-utils kmod-mtd-rw fitblk
+    firewall4 nftables-json
     openconnect vpnc-scripts kmod-wireguard wireguard-tools
-    luci-proto-openconnect luci-proto-wireguard luci-app-wireguard
-    default-settings-chn zoneinfo-asia
-    luci-i18n-base-zh-cn luci-i18n-wireguard-zh-cn
+    luci-proto-openconnect luci-proto-wireguard
+    px5g-standalone
+    default-settings-chn zoneinfo-asia luci-i18n-base-zh-cn
   TZ: Asia/Shanghai
 
 jobs:
@@ -432,32 +434,12 @@ jobs:
           - 💝 源码分支: ${{ env.REPO_BRANCH }}
           - 🔑 默认密码: password
           - 🏷️ 默认主机名: `Air-<MAC 后 4 位>`（取 **WAN 侧** 那颗出厂 MAC（fur-602 是 Factory@0x24，即 `eth0.2` 上的 `macaddr`）；这块板的 `eth0` 每次开机都会被内核摇一个随机 MAC，取 LAN 口那侧后缀会跟着重启变，细节见 README。首次开机生成且仅生效一次，之后自行改名不会被覆盖；上一批镜像的 `AP-<同一后缀>` 会在刷机后自动改名）
-          - 🌐 默认网络形态: **纯 AP**（`/etc/uci-defaults/99_net_ap_mode`）。首次开机把四个交换口并进同一条 VLAN、`br-lan` 只留 `eth0.1`、lan 改成 DHCP 客户端、本机 DHCP/DNS 关掉，因此 **没有固定的 192.168.1.1**，地址由上级路由分配；交换机里没有 wan 段、或 lan 静态地址被改过的配置不会被动手。改回路由器模式：
-            ```sh
-            uci set network.lan.proto='static'
-            uci set network.lan.ipaddr='192.168.1.1'
-            uci set network.lan.netmask='255.255.255.0'
-            uci -q delete dhcp.lan.ignore
-            uci -q delete dhcp.lan.authoritative          # 清掉可能写错位置的旧选项
-            uci -q set 'dhcp.@dnsmasq[0].authoritative=1' # 出厂的权威 DHCP 恢复原样
-            uci set network.@switch_vlan[0].ports='1 2 3 6t'   # 四口拆回两条 VLAN
-            uci set network.@switch_vlan[1].ports='0 6t'        # 出厂 WAN 口(port0)单独一条
-            uci set network.wan=interface
-            uci set network.wan.device='eth0.2'                # 手工软桥过的老配置先把它从 br-lan 摘掉:
-            uci set network.wan.proto='dhcp'                   #   uci -q del_list network.@device[0].ports=eth0.2
-            uci add firewall forwarding >/dev/null              # 重建 lan→wan 转发（zone 和 src='wan' 规则都留着了）
-            uci set firewall.@forwarding[-1].src='lan'
-            uci set firewall.@forwarding[-1].dest='wan'
-            uci commit network dhcp firewall
-            /etc/init.d/network restart                        # wifi reload 拉不起 ra0/rax0，稳妥点直接 reboot
-            ```
-          - 🚫 IPv6 ULA: 默认已禁用，不生成 `fdXX::/48`（sysupgrade 遗留的旧前缀也会被清掉）
-          - 🚫 硬件转发: PPE 硬件 NAT 的 netfilter hook（`/etc/config/mtkhqos` 的 `option hnat`）出厂从 `1` 改成 `0`，穿过本机的帧不再被 PPE 改写。这两层加速（PPE hook、无线驱动侧 `WHNAT`）都按「本机是网关、穿过本机的帧是 NAT 过的」这套语义工作：驱动 probe 时打的是 `wan = eth0.2 / lan = eth0 / ppd = eth0.1`，而纯 AP 形态下 `eth0.2` 这块网卡已经不存在了，出口判断只能按预设猜。A/B 实测 hook 开与关对本机 HTTP 吞吐没有区别（禁用 922/937/935、启用 935/933/936 Mbit/s，32MB 文件），关它换不来收益也没有代价，却正好是唯一会改写「穿过本机」的帧的一层 —— 真机「下挂设备连内网其它机器很快掉线」的第一嫌疑；真机已验：出厂 `hnat=0` 之后 `hook_toggle` 为 `disabled`、PPE 绑定表 `BIND cnt = 0`。想开回来：
-            ```sh
-            uci set mtkhqos.global.hnat='1' && uci commit mtkhqos
-            /etc/init.d/mtkhqos restart          # 重启后仍然生效
-            ```
-            驱动侧的 `WHNAT` 这一版**保留**（`CONFIG_MTK_WHNAT_SUPPORT=m` 没动）：它只有编译期一个入口（`.dat` 里改 `WHNAT=0` 会被驱动开机写回 `1`，`iwpriv ra0 set WHNAT=0` 直接 `Invalid argument`，真机都验过），而 `config.in` 里 `MTK_WARP_V2` 依赖它，一关就把 MT7981 无线的 DMA 通道 `CONFIG_MTK_WARP_V2=y` 一起丢掉，后果未实测。复现卡顿时先就地取证：`wget -qO- https://raw.githubusercontent.com/ixmu/openwrt-ci/main/scripts/ap-lag-probe.sh | sh`（只读脚本，十几秒跑完，把输出贴回来即可）
+          - 🌐 默认网络形态: **普通路由器**（没有做纯 AP 化）。按 `board.d/02_network` 的出厂划分：`wan = eth0.2`（WAN 口）、`lan = br-lan`（`eth0.1` + `lan1/lan2/lan3`），`lan` 静态 `192.168.1.1`、DHCP/DNS 照常开启，刷机后直接访问 http://192.168.1.1
+          - 📦 两种 Flash 布局同时出镜像，对应 bl-mt798x U-Boot 环境变量 `mtd_layout_label` 的两个取值：
+            - `default` → profile `honor_fur-602`：`ubi` 分区 @0x580000，64 MiB（`IMAGE_SIZE := 65536k`）
+            - `expand(114m)` → profile `honor_fur-602-expand`：`ubi` 分区同起点，扩到 114 MiB（`IMAGE_SIZE := 116736k`）。习惯说的「144M 大分区」实际可用就是这 114 MiB —— 同一颗 128 MiB 颗粒，末尾 `Tracebak`/`foxfs` 与 NMBM 预留占掉了剩下的空间
+            - 两个 profile 各自产出 `*-factory.bin`（整分区刷写包）与 `*-squashfs-sysupgrade.bin`
+          - 🔁 刷机与升级：同一个布局内日常升级用 `*-squashfs-sysupgrade.bin`；**换布局必须重刷 `*-factory.bin`**（进 bl-mt798x 的网页 failsafe：`http://192.168.1.1`，上传 factory.bin 时在下拉里选目标布局，页面会顺手 `fw_setenv mtd_layout_label` 并 `saveenv`）。从 hanwckf 老固件首次升到 expand 需要 `sysupgrade -F` 跳过镜像兼容性检查
           ### 🧊 固件版本
           - 固件内核版本：${{ env.VERSION_KERNEL }}
           - 已校验固件组件：${{ env.RELEASE_PACKAGES_INFO }}
