@@ -579,12 +579,23 @@ fi
 # -------------------------------- 有线 MAC 的来源：Factory nvmem cell 还是随机 ---
 # 本机型镜像开着 CONFIG_NET_RANDOM_ETHADDR=y。DTS 只要没给 mac-address 的 nvmem cell，
 # mtk_eth_soc 就每轮现摇一颗本地管理位为 1 的随机 MAC（dmesg 那句 generated random MAC
-# address），eth0 摇了 lan1..lan3 与 br-lan 一起跟着（DSA 用户口继承 master），于是六个
-# 有线口共用一颗每轮都变的 MAC。主机名反而不受影响：注入的 99_device_hostname 自己去
-# dd Factory@0x24。已在 immortalwrt-24.10 的
-# target/linux/mediatek/dts/mt7981b-honor-fur-602.dtsi 里补上
+# address），eth0 摇了 lan1..lan3 与 br-lan 一起跟着，于是六个有线口共用一颗每轮都变的
+# MAC。主机名反而不受影响：注入的 99_device_hostname 自己去 dd Factory@0x24。已在
+# immortalwrt-24.10 的 target/linux/mediatek/dts/mt7981b-honor-fur-602.dtsi 里补上
 # macaddr_factory_24（wan）/ macaddr_factory_2a（lan 侧），写法与 mt7981b-cmcc-a10.dtsi
 # 同款。旧镜像上这条判 SKIP 而不是 PASS —— 「没报警」不等于「修好了」。
+#
+# 判红只押三件与驱动实现细节无关的事：
+#   ① 两个锚点口等于出厂值：eth0（gmac0，lan 侧根地址）= Factory@0x2a、
+#      wan（switch port@0）= Factory@0x24；
+#   ② 六个有线口的本地管理位都为 0 —— 内核摇随机 MAC 必置该位，所以「用户口各派一颗
+#      地址」这种新形态里最坏的一种（派出来的还是随机值）也照样能兜住；
+#   ③ dmesg 里 generated random MAC address 为 0 条。
+# 上一版另外要求 lan1/lan2/lan3 也等于 Factory@0x2a，依据只是旧镜像上「六口共用一颗随
+# 机 MAC」的实测（说明用户口继承 master 地址、br-lan 再取成员里最小那颗）；补上 cell 之
+# 后 mt7531 是否还走同一条继承链尚未在真机上复验。真改了口径的话上一版会判 FAIL 而不是
+# 提示，所以这里把它降级成 note：①②③ 成立即通过，用户口实测形状如实记下来。DTS 修好的
+# 镜像刷进去后重跑本脚本，看「lan 用户口与 eth0 的关系」那条 note 就知道继承链还在不在。
 mac_cells=$(f602_dt_mac_cells)
 n_mac_cell=$(printf '%s\n' "$mac_cells" | grep -c .)
 mac_cell_list=$(printf '%s\n' "$mac_cells" | cut -f1 | tr '\n' ' ' | sed 's/[[:space:]]*$//')
@@ -597,18 +608,47 @@ if [ "$n_mac_cell" = 0 ]; then
 elif [ ${#wan_mac} -ne 17 ] || [ ${#lan_mac} -ne 17 ]; then
   skip '网卡 MAC 取自 Factory（DTS nvmem cell）' "DTB 里有 $n_mac_cell 个 mac-address 节点，但出厂 MAC 读不全（WAN=[$wan_mac] LAN=[$lan_mac]），没有比对基准。先确认 /proc/mtd 里有 Factory 分区、设备上 dd/hexdump 可用"
 else
-  mac_diffs=''
-  for pair in eth0:$lan_mac lan1:$lan_mac lan2:$lan_mac lan3:$lan_mac br-lan:$lan_mac wan:$wan_mac; do
-    mif=${pair%%:*}; want_mac=${pair#*:}
+  mac_hard=''      # 只装「一定算坏」的三件事
+  port_shape=''    # lan 用户口是否继承 eth0 —— 只进 note
+  n_inherit=0
+  for mif in eth0 lan1 lan2 lan3 br-lan wan; do
     got_mac=$(printf '%s\n' "$eth_macs" | awk -v k="$mif" '$1==k{print $2; exit}')
-    if [ -z "$got_mac" ]; then mac_diffs="$mac_diffs $mif=（读不到）"; continue; fi
-    [ "$got_mac" = "$want_mac" ] || mac_diffs="$mac_diffs $mif=$got_mac≠$want_mac"
-    case ${got_mac:1:1} in 2|3|6|7|a|b|e|f) mac_diffs="$mac_diffs $mif=$got_mac 本地管理位为 1" ;; esac
+    if [ -z "$got_mac" ]; then mac_hard="$mac_hard $mif=（读不到）"; continue; fi
+    case ${got_mac:1:1} in 2|3|6|7|a|b|e|f) mac_hard="$mac_hard $mif=$got_mac 本地管理位为 1（内核现摇的随机 MAC）" ;; esac
+    case $mif in
+      eth0) [ "$got_mac" = "$lan_mac" ] || mac_hard="$mac_hard eth0=$got_mac≠Factory@0x2a 的 $lan_mac" ;;
+      wan)  [ "$got_mac" = "$wan_mac" ] || mac_hard="$mac_hard wan=$got_mac≠Factory@0x24 的 $wan_mac" ;;
+    esac
   done
-  if [ -z "${mac_diffs// /}" ] && [ "$n_rand" = 0 ]; then
-    ok '网卡 MAC 取自 Factory（DTS nvmem cell）' "lan 侧（eth0/lan1..lan3/br-lan）= $lan_mac（Factory@0x2a）、wan = $wan_mac（Factory@0x24），本地管理位全 0，dmesg 里没有 generated random MAC address；DTB 命中 $n_mac_cell 个 mac-address 节点：$mac_cell_list"
+  [ "${n_rand:-0}" = 0 ] || mac_hard="$mac_hard dmesg 里有 $n_rand 条 generated random MAC address"
+  for mif in lan1 lan2 lan3; do
+    got_mac=$(printf '%s\n' "$eth_macs" | awk -v k="$mif" '$1==k{print $2; exit}')
+    if [ "$got_mac" = "$lan_mac" ]; then
+      n_inherit=$((n_inherit+1)); port_shape="$port_shape $mif=继承 eth0"
+    else
+      port_shape="$port_shape $mif=${got_mac:-（读不到）}（独立地址）"
+    fi
+  done
+  note 'lan 用户口与 eth0 的关系' "${port_shape# } —— 判据只锚 eth0，用户口继承与否不判分（口径见上面那段注释）"
+  # br-lan 的地址：内核默认取桥端口里最小那颗，除非 userspace 显式指定过（uci network.lan.macaddr）。
+  # 两个无线 AP 也在 lan 桥里，算「成员最小值」必须把它们一起算进来，否则永远对不上。
+  br_macs=$(devq 'for p in /sys/class/net/br-lan/brif/*; do
+  [ -e "$p" ] || continue
+  m=${p##*/}
+  a=$(cat "/sys/class/net/$m/address" 2>/dev/null | tr -d " \t" | tr "A-F" "a-f")
+  [ -n "$a" ] && printf "%s %s\n" "$m" "$a"
+done')
+  br_min=$(printf '%s\n' "$br_macs" | cut -d' ' -f2 | LC_ALL=C sort | head -n1)
+  br_now=$(printf '%s\n' "$eth_macs" | awk '$1=="br-lan"{print $2; exit}')
+  note 'br-lan 地址 vs 成员最小值' "br-lan=${br_now:-（读不到）}，成员最小=${br_min:-（无成员）}（$(printf '%s\n' "$br_macs" | tr '\n' ' ')）；相等是内核默认取法，不等通常是 network.lan.macaddr 指定过，两种都不判分"
+  if [ -z "${mac_hard// /}" ]; then
+    if [ "$n_inherit" = 3 ]; then
+      ok '网卡 MAC 取自 Factory（DTS nvmem cell）' "lan 侧（eth0/lan1..lan3/br-lan）= $lan_mac（Factory@0x2a）、wan = $wan_mac（Factory@0x24），本地管理位全 0，dmesg 里没有 generated random MAC address；DTB 命中 $n_mac_cell 个 mac-address 节点：$mac_cell_list"
+    else
+      ok '网卡 MAC 取自 Factory（DTS nvmem cell）' "锚点口对上了：eth0=$lan_mac（Factory@0x2a）、wan=$wan_mac（Factory@0x24），六个有线口本地管理位全 0，dmesg 无 generated random MAC address；用户口没整片继承 eth0（${port_shape# }），继承链待真机复验，详见 note「lan 用户口与 eth0 的关系」"
+    fi
   else
-    bad '网卡 MAC 取自 Factory（DTS nvmem cell）' "DTB 里已经有 $n_mac_cell 个 mac-address 节点（$mac_cell_list）却对不上：${mac_diffs# }；dmesg 里仍有 $n_rand 条 generated random MAC address。逐条差异在上面，下一步用 ./20-evidence.sh --only dt_mac_cells 把 DTB 那两处原样抓回来对，或确认刷进去的镜像确实是改过 DTS 的那一版"
+    bad '网卡 MAC 取自 Factory（DTS nvmem cell）' "DTB 里已经有 $n_mac_cell 个 mac-address 节点（$mac_cell_list）却仍不干净：${mac_hard# }。逐条差异在上面，下一步用 ./20-evidence.sh --only dt_mac_cells 把 DTB 那两处原样抓回来对，或确认刷进去的镜像确实是改过 DTS 的那一版"
   fi
 fi
 lan_ip=$(devjson 'ubus call network.interface.lan status' '[."ipv4-address"[]? | "\(.address)/\(.mask)"] | join(" ")' | head -n1)

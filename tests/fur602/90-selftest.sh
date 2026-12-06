@@ -1056,11 +1056,14 @@ fr_wired_macs() {
 # 找的就是它们）：lan 侧在 gmac0=mac@0，wan 侧在 switch 的 port@0（label=wan）。
 F602_ST_MAC_NODES='soc/ethernet@15100000/mac@0 soc/ethernet@15100000/mdio-bus/switch@1f/ports/port@0'
 
-# fakeroot_mac_cells <on|off|stale>  三种形态一起切，别只改 DT 不改 MAC：
-#   on    = 有 cell + 出厂 MAC + dmesg 干净      → DTS 修复后应有形态（默认夹具）
-#   off   = 无 cell + 随机 MAC + dmesg 有噪音     → r0-84a5225 及更早的真实现状
-#   stale = 有 cell + 随机 MAC + dmesg 有噪音     → 刷错镜像 / DTS 改了没生效
-# 前两种是真机与修复版的两极，第三种专门验「判据不被 DTB 里的 cell 骗到」。
+# fakeroot_mac_cells <on|off|stale|portmac>  四种形态一起切，别只改 DT 不改 MAC：
+#   on      = 有 cell + 出厂 MAC + dmesg 干净      → DTS 修复后应有形态（默认夹具）
+#   off     = 无 cell + 随机 MAC + dmesg 有噪音     → r0-84a5225 及更早的真实现状
+#   stale   = 有 cell + 随机 MAC + dmesg 有噪音     → 刷错镜像 / DTS 改了没生效
+#   portmac = 有 cell + 锚点口出厂 MAC + 用户口各派一颗单播地址 + dmesg 干净
+#             → 补 cell 之后 mt7531 换派法的那一种，10 必须仍判 PASS（只在 note 里留形状）
+# 前两种是真机与修复版的两极，第三种验「判据不被 DTB 里的 cell 骗到」，第四种验「判据
+# 也不把 DSA 的实现细节当成合同」（详见 10 那段口径说明）。
 fakeroot_mac_cells() {
   local mode=${1:-on} n
   for n in $F602_ST_MAC_NODES; do
@@ -1074,6 +1077,13 @@ fakeroot_mac_cells() {
   case $mode in
     on)
       fr_wired_macs 08:84:fb:0e:2a:a3 08:84:fb:0e:2a:a4
+      rm -f "$FR/tmp/selftest-dmesg-extra"
+      ;;
+    portmac)
+      fr_wired_macs 08:84:fb:0e:2a:a3 08:84:fb:0e:2a:a4
+      printf '08:84:fb:0e:2a:01\n' > "$FR/sys/class/net/lan1/address"
+      printf '08:84:fb:0e:2a:02\n' > "$FR/sys/class/net/lan2/address"
+      printf '08:84:fb:0e:2a:03\n' > "$FR/sys/class/net/lan3/address"
       rm -f "$FR/tmp/selftest-dmesg-extra"
       ;;
     *)
@@ -1546,9 +1556,29 @@ stage3() {
     _f602_bad '夹具：有 cell 但 MAC 还是随机时判 FAIL' \
       "$(awk -F'\t' -v k='网卡 MAC 取自 Factory（DTS nvmem cell）' '$3==k{print $2": "$4; exit}' "$WORK/out/10-stalemac.tsv")"
   fi
+  # C) 有 cell、锚点口是出厂值，但 lan1..lan3 各自一颗单播地址 → 必须仍判 PASS。
+  #    DSA 给用户口各派 MAC 与「继承 eth0」是两种都自洽的实现，判红就是把实现细节当合同；
+  #    这一款镜像刷进去之后要是判 FAIL，现场只会得到一句「MAC 对不上」的假报警。
+  fakeroot_mac_cells portmac
+  FUR602_TSV="$WORK/out/10-portmac.tsv" F602_STUB_FR="$FR" PATH="$WORK/bin:$PATH" \
+    FUR602_OUT="$FUR602_OUT" FUR602_STATE="$FUR602_STATE" FUR602_HOST="$FUR602_HOST" \
+    FUR602_AUTH=key "$HERE/10-bringup-check.sh" > "$WORK/out/10-portmac.log" 2>&1
+  if awk -F'\t' '$2=="PASS" && $3=="网卡 MAC 取自 Factory（DTS nvmem cell）"{f=1} END{exit !f}' "$WORK/out/10-portmac.tsv"; then
+    _f602_ok '夹具：用户口各派一颗单播地址时仍判 PASS' '锚点口（eth0/wan）+ 本地管理位 + dmesg 三件成立即通过'
+  else
+    _f602_bad '夹具：用户口各派一颗单播地址时仍判 PASS' \
+      "$(awk -F'\t' -v k='网卡 MAC 取自 Factory（DTS nvmem cell）' '$3==k{print $2": "$4; exit}' "$WORK/out/10-portmac.tsv")"
+  fi
+  if awk -F'\t' -v k='lan 用户口与 eth0 的关系' -v w='lan1=08:84:fb:0e:2a:01' \
+       '$2=="INFO" && $3==k && index($4,w){f=1} END{exit !f}' "$WORK/out/10-portmac.tsv"; then
+    _f602_ok '夹具：用户口形状如实进 note' '继承与不继承都留得下实测，复验时不用重新抓'
+  else
+    _f602_bad '夹具：用户口形状如实进 note' \
+      "$(awk -F'\t' -v k='lan 用户口与 eth0 的关系' '$3==k{print $2": "$4; exit}' "$WORK/out/10-portmac.tsv")"
+  fi
   # 后面的 30/40/20 还要跑，把假根恢复到默认（on）形态
   fakeroot_mac_cells on
-  # 10 的五轮（default/expand/混布局/无 cell/有 cell 但 MAC 漂）都跑完了，临时 http 服务可以收掉（trap 里还有一道保险）
+  # 10 的六轮（default/expand/混布局/无 cell/有 cell 但 MAC 漂/用户口各派一颗）都跑完了，临时 http 服务可以收掉（trap 里还有一道保险）
   if [ -n "${F602_WEB_PID:-}" ]; then
     kill "$F602_WEB_PID" 2>/dev/null
     wait "$F602_WEB_PID" 2>/dev/null

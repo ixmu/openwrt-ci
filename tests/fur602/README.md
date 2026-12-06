@@ -118,7 +118,7 @@ U-Boot 用 **hanwckf/bl-mt798x**，靠环境变量 `mtd_layout_label` 决定下�
 | UBI 与 overlay | 三个卷、`/overlay` 是否 rw | LEB = PEB − 2×page = 126976（`filogic.mk`：128 KiB 擦块 / 2048 page） |
 | 软件包名单 | 关键包是否真装进镜像 | 直接读 `.github/workflows/Immortalwrt-MT7981-6.6.yml` 的 `RELEASE_CHECK_PACKAGES`，与 CI 那道校验共用一个来源 |
 | 无线 | wiphy 数、AP 数、SSID/信道/频段、Factory 里的 EEPROM 是否非全零 | EEPROM 由 DTS nvmem cell 读，`mt76` 不需要厂商 wapp |
-| 网络 | `br-lan` 成员、lan/wan 设备、**六个有线口 MAC 的来源**、地址、DNS、firewall4 规则集 | 24.10 是 DSA：`br-lan` = `lan1 lan2 lan3`，`wan` 是独立 DSA 口。MAC 逐口比对 `Factory@0x2a`（lan 侧）/`@0x24`（wan）+ 本地管理位必须为 0 + dmesg 里 `generated random MAC address` 必须 0 条；DTB 里没有 `mac-address` nvmem cell 时判 `SKIP`（见 §6 第 2 条） |
+| 网络 | `br-lan` 成员、lan/wan 设备、**六个有线口 MAC 的来源**、地址、DNS、firewall4 规则集 | 24.10 是 DSA：`br-lan` = `lan1 lan2 lan3`，`wan` 是独立 DSA 口。MAC 判红只押三件与驱动实现无关的事：两个锚点口等于出厂值（`eth0` = `Factory@0x2a`、`wan` = `@0x24`）、六个口的本地管理位都为 0、dmesg 里 `generated random MAC address` 为 0 条；`lan1..lan3` 是否继承 `eth0`、`br-lan` 是否等于成员最小地址只进 `INFO`（继承链只在旧镜像上实测过，见 §6 第 2 条）。DTB 里没有 `mac-address` nvmem cell 时判 `SKIP` |
 | LuCI 中文与时区 | zh-cn `.lmo`、`luci.main.lang=auto`、`Asia/Shanghai`/`CST-8` | `default-settings-chn` + `zoneinfo-asia` + `luci-i18n-base-zh-cn` |
 | HTTPS / LuCI 通不通 | 自签证书、`listen_http(s)`、**设备本机**用 BusyBox `nc` 自探 `127.0.0.1:80` 的 CGI 与静态资源、编译机 curl 443 | 443 出厂不听 → 判 `SKIP` 而不是 FAIL（见 §6）。HTTP 侧不从编译机 curl：镜像里没编 `curl`，而 `uclient-fetch` 会把 4xx 连状态码一起吞掉；`403 + x-luci-login-required` 才是 LuCI 26.x（ucode CGI）未登录访问受保护页的正确形态，等价于旧版的 302 到登录页 |
 | 服务与日志 | 8 个 init 服务 running、dmesg 致命关键字、logread 量 | — |
@@ -197,6 +197,12 @@ u-boot env 只有 1 个副本（`uboot-envtools/files/mediatek_filogic` 里
      自动从 `SKIP` 变成真判据**，`30` 的「MAC 不漂移」才会变绿。
    * 旧镜像（`r0-84a5225` 及更早）上这条判 `SKIP` 而不是 `PASS`——「没报警」不等于「修好了」，
      判据会顺带把六个口的实测 MAC 和根因一起打出来。
+   * 判红口径（2026-12-06 收紧过一次）：只有「锚点口不等于出厂值 / 任一有线口本地管理位为 1 /
+     dmesg 里还有 `generated random MAC address`」这三件算坏。`lan1..lan3` 继承 `eth0`、
+     `br-lan` 取成员最小值这两条只是旧镜像上「六口共用一颗随机 MAC」反推出来的形状，
+     **补上 cell 之后 mt7531 是否仍走同一条继承链尚未复验**；把它当合同就会在新镜像上得到一个
+     「MAC 对不上」的假报警。所以实测形状降级成 `INFO`：`lan 用户口与 eth0 的关系` 与
+     `br-lan 地址 vs 成员最小值` 两条，刷完新镜像重跑 `10 --only 网络` 直接看它们就知道答案。
    * 临时招（不改镜像也能稳）：`fw_setenv ethaddr 08:84:fb:0e:2a:a4`（WAN 侧出厂 MAC，
      `00-access.sh` 会把你自己的值算出来打出来）。它是 u-boot 层的地雷，换布局重刷 bl-mt798x 就没了。
 3. **口名换了。** 老固件是交换机 VLAN 子接口，24.10 走 mt7531 DSA，逻辑口是
@@ -249,7 +255,7 @@ ssh -o UserKnownHostsFile=/dev/null $H 'sh -c "echo hi"'     # host key 每次�
 | :-- | :-- |
 | 1 | 八个脚本 `bash -n` 过、有可执行位、`--help` 通路在 |
 | 2 | `lib.sh` 的地址解析（v4/v6/带端口/`%zone`）、`mtd_table` 偏移取自 DTB、known_hosts 自愈命令拼装、**ssh argv 组装与连接复用收尾**（`sshpass` 只能包在 `ssh` 外面、`Control*` 三件套齐不齐、`F602_CM_ON` 是不是 0/1、`-O exit` 有没有自带 `ControlMaster=no`、假套接字能不能被 `cm_stop` 删掉） |
-| 3 | 造一台假 FUR-602（chroot + busybox 软链 + `ssh` 桩 + `ubus`/`uci`/`fw_printenv`/`iwinfo`/`nft`/`nc`/`dmesg` 桩 + DTB/`/proc/mtd`/i18n/sysfs `device/driver` 夹具），把 10/20/30/40 真跑一遍；阶段 3 单独 955 条断言（阶段 1/2/4 各 31/83/15 条，全跑 1084 条，2026-12-06 那次全绿运行实测），含 default / expand / env 与镜像不一致 三种布局形态，外加「截获到的每条设备端片段先过 `ash -n`，再查它在设备上不存在」的片段级检查（864 条）。MAC 来源那条有三形态夹具（`fakeroot_mac_cells on/off/stale` = 出厂 MAC+有 cell / 随机 MAC+无 cell / 随机 MAC+有 cell），分别钉住 `PASS`/`SKIP`/`FAIL` 三条分支 |
+| 3 | 造一台假 FUR-602（chroot + busybox 软链 + `ssh` 桩 + `ubus`/`uci`/`fw_printenv`/`iwinfo`/`nft`/`nc`/`dmesg` 桩 + DTB/`/proc/mtd`/i18n/sysfs `device/driver` 夹具），把 10/20/30/40 真跑一遍；阶段 3 单独 1111 条断言（阶段 1/2/4 各 30/84/15 条，全跑 1240 行：`PASS` 1233 / `INFO` 7 / `FAIL` 0 / `SKIP` 0，2026-12-06 收紧 MAC 口径后那次全绿运行实测），含 default / expand / env 与镜像不一致 三种布局形态，外加「截获到的每条设备端片段先过 `ash -n`，再查它在设备上不存在」的片段级检查（1019 条）。MAC 来源那条有四形态夹具（`fakeroot_mac_cells on/off/stale/portmac` = 出厂 MAC+有 cell / 随机 MAC+无 cell / 随机 MAC+有 cell / 锚点口出厂但用户口各派一颗单播地址），分别钉住 `PASS`/`SKIP`/`FAIL`/`PASS+note` 四条分支——第四形态专门保证「DSA 换派法」不会被当成故障 |
 | 4 | 静态约束：不给 bash 内置变量赋值、不带引号的 heredoc 只喂一行展开、设备端不用 gawk 专属函数、不调没编进镜像的 applet、README 交叉引用不漂 |
 
 已知**不仿真**的部分（这些只能靠真机）：
@@ -282,7 +288,7 @@ ssh -o UserKnownHostsFile=/dev/null $H 'sh -c "echo hi"'     # host key 每次�
 | 4 | overlay 可写 | 同上（`--only overlay`） | `/overlay` rw、三卷齐、LEB=126976 |
 | 5 | 无线起没起 | 同上（`--only 无线`） | 2.4G + 5G 各 1 个 AP、channel≠0、Factory EEPROM 非全零 |
 | 6 | 中文与时区 | 同上（`--only 中文`） | zh-cn `.lmo` 在、`lang=auto`、`Asia/Shanghai`/`CST-8` |
-| 6.5 | 有线 MAC 不随机 | 同上（`--only 网络`） | `网卡 MAC 取自 Factory（DTS nvmem cell）`为 `PASS`：lan 侧五口 = `Factory@0x2a`、wan = `Factory@0x24`、本地管理位全 0、dmesg 里 0 条 `generated random MAC address`。`SKIP` 说明刷进去的还是没这笔 DTS 改动的镜像 |
+| 6.5 | 有线 MAC 不随机 | 同上（`--only 网络`） | `网卡 MAC 取自 Factory（DTS nvmem cell）`为 `PASS`：`eth0` = `Factory@0x2a`、wan = `Factory@0x24`、六个有线口本地管理位全 0、dmesg 里 0 条 `generated random MAC address`；`lan1..lan3` 与 `br-lan` 的实测形状看同一次运行里的两条 `INFO`。`SKIP` 说明刷进去的还是没这笔 DTS 改动的镜像 |
 | 7 | LuCI 可访问 | 浏览器 `http://192.168.1.1/cgi-bin/luci/` | 登录页正常、非白屏 |
 | 8 | 包名单 | 同上（`--only 包`） | `RELEASE_CHECK_PACKAGES` 全命中（CI 里也有一道同样的校验） |
 | 9 | 重启 10 次不劣化 | `./30-reboot-matrix.sh --count 10` | `boot_id` 每轮变、`udef_present=no`、`root_ro=rw`、`mem_avail` 不掉趋势、`https=closed`（除非自己开了） |
