@@ -1,4 +1,4 @@
-name: Immortalwrt-MT7981-5.4
+name: Immortalwrt-MT7981-6.6
 
 on:
   workflow_dispatch:
