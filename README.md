@@ -96,9 +96,10 @@ immortalwrt-24.10-snapshot-r<rev>-<sha>-mediatek-filogic-honor_fur-602-expand-sq
 immortalwrt-24.10-snapshot-r<rev>-<sha>-mediatek-filogic-honor_fur-602-expand-squashfs-sysupgrade.bin
 ```
 
-外加一份 `-initramfs-kernel.bin`/`-initramfs.itb`（U-Boot 里直接 `bootm` 试启用）、`.manifest`、
-`sha256sums`，以及 MT7981 的两颗 BL2 `*-mt7981-ram-ddr3-bl2.bin` / `*-mt7981-ram-ddr4-bl2.bin`
-（UART 救砖按内存颗粒挑一个；FUR-602 颗粒类型没实测，DDR3/DDR4 各留一份）。
+外加一份 `-expand-initramfs-kernel.bin`（U-Boot 里直接 `bootm` 试启用；本机型不产 `.itb`）、
+`.manifest`、`sha256sums`、`build.config`/`config.buildinfo`/`profiles.json`/`Packages.tar.gz`，
+以及 MT7981 的两颗 BL2 `mt7981-ram-ddr3-bl2.bin` / `mt7981-ram-ddr4-bl2.bin`（这两个不带版本
+前缀；UART 救砖按内存颗粒挑一个，FUR-602 颗粒类型没实测，DDR3/DDR4 各留一份）。
 configs 里 mt7986/mt7988 的五个 TF-A 变体被显式关掉，省 5 次交叉编译。
 换版本后旧文件名会被发版后的清理步骤删掉，这是正常现象。不想要版本前缀就把那四行 `CONFIG_*` 从
 `configs/mt7981-6.6.config` 里删掉，名字会退回 `immortalwrt-mediatek-filogic-…`。

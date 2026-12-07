@@ -327,7 +327,8 @@ jobs:
         if [ "$miss_count" -ne 0 ]; then printf '%s\n' "$missing" | sed 's/^/  ✗ /'; fi
         if [ "$badver_count" -ne 0 ]; then printf '%s\n' "$badver" | sed 's/^/  ~ /'; fi
 
-        info=$(printf '%s\n' "$found" | awk '{printf "%s%s", (NR > 1 ? ", " : ""), $0} END {print ""}')
+        # Release 正文只列包名：二十来项带版本的长串在页面上是噪音，版本明细留给 Job Summary
+        info=$(printf '%s\n' "$found" | awk -F ' - ' 'NF {printf "%s%s", (NR > 1 ? ", " : ""), $1} END {print ""}')
         echo "RELEASE_PACKAGES_INFO=${info:-无}" >> "$GITHUB_ENV"
         {
           echo "### 🧾 ${{ env.FIRMWARE_TAG }} 固件包校验：$hit/$total 命中"
@@ -372,16 +373,14 @@ jobs:
         body: |
           **This is OpenWrt Firmware for ${{ env.FIRMWARE_TAG }}**
           ### 📒 固件信息
-          - 带WIFI带有线NSS的6.12内核固件
-          - 💻 这是 ${{ env.FIRMWARE_TAG }} 平台使用的 OpenWrt 固件
-          - ⚽ 固件源码: ${{ env.REPO_URL }}
-          - 💝 源码分支: ${{ env.REPO_BRANCH }}
+          - 💻 带 Wi-Fi 与有线 NSS 的 IPQ60xx 固件，两个机型：`qihoo_360v6`、`zn_m2`
+          - ⚽ 固件源码: ${{ env.REPO_URL }} @ ${{ env.REPO_BRANCH }}
           - 🌐 默认地址: 192.168.1.1
           - 🔑 默认密码: password
           ### 🧊 固件版本
           - 固件内核版本：${{ env.VERSION_KERNEL }}
-          - 已校验固件组件：${{ env.RELEASE_PACKAGES_INFO }}
-          - 固件编译前最后一次➦[主源码](${{ env.REPO_URL }})更新记录
+          - 已校验固件组件（版本明细见本次运行的 Job Summary）：${{ env.RELEASE_PACKAGES_INFO }}
+          - 编译前主源码最后一次提交
           - ${{ env.VERSION_INFO }}
     - name: Prune Stale Release Assets(清理发布页上的历史残留固件)
       if: steps.compile.outputs.status == 'success' && env.FIRMWARE_RELEASE == 'true'

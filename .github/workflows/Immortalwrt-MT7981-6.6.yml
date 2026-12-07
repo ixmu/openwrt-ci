@@ -359,7 +359,8 @@ jobs:
         if [ "$miss_count" -ne 0 ]; then printf '%s\n' "$missing" | sed 's/^/  ✗ /'; fi
         if [ "$badver_count" -ne 0 ]; then printf '%s\n' "$badver" | sed 's/^/  ~ /'; fi
 
-        info=$(printf '%s\n' "$found" | awk '{printf "%s%s", (NR > 1 ? ", " : ""), $0} END {print ""}')
+        # Release 正文只列包名：二十来项带版本的长串在页面上是噪音，版本明细留给 Job Summary
+        info=$(printf '%s\n' "$found" | awk -F ' - ' 'NF {printf "%s%s", (NR > 1 ? ", " : ""), $1} END {print ""}')
         echo "RELEASE_PACKAGES_INFO=${info:-无}" >> "$GITHUB_ENV"
         {
           echo "### 🧾 ${{ env.FIRMWARE_TAG }} 固件包校验：$hit/$total 命中"
@@ -403,21 +404,19 @@ jobs:
         artifacts: ${{ env.FIRMWARE_PATH }}/*
         body: |
           **This is OpenWrt Firmware for ${{ env.FIRMWARE_TAG }}**
-          ### 📒 固件信息24.10
-          - 💻 这是 ${{ env.FIRMWARE_TAG }} 平台使用的 OpenWrt 固件
-          - 🧹 本 Release 只保留本次编出的镜像：同一 tag 上的历史残留每次发版后清掉，清理失败只警告不判红
-          - ⚽ 固件源码: ${{ env.REPO_URL }}
-          - 💝 源码分支: ${{ env.REPO_BRANCH }}
+          ### 📒 固件信息
+          - 💻 HONOR FUR-602（MediaTek MT7981，256 MiB 内存 / 128 MiB SPI NAND）
           - 🔑 默认密码: password
-          - 🏷️ 默认主机名: `AirE-<MAC 后 4 位>`。后缀取 **WAN 侧**那颗出厂 MAC（fur-602 是 `Factory` @0x24 的 `08:84:fb:0e:2a:a4` → `AirE-2AA4`，与铭牌一致），首次开机由 uci-defaults 现场读，不写死在镜像里。不能取物理 LAN 口那颗：这块板 u-boot 的 `ethaddr` 是自己摇出来的，内核每次开机给 CPU 口再摇一个随机 MAC，后缀会跟着重启变。仅首次开机生效一次；前缀换过两代（`AP-` → `Air-` → `AirE-`），老名会在刷机后自动改。细节见 README
-          - 🌐 默认网络形态: **普通路由器**（没有做纯 AP 化），按 `board.d/02_network` 的出厂划分：`lan` = `br-lan`（成员 `lan1 lan2 lan3` = `port@1/2/3`）、`wan` = DSA 逻辑口 `port@0`，`lan` 静态 `192.168.1.1`，刷机后直接访问 http://192.168.1.1。24.10 走内核 DSA，口名与 hanwckf 5.4 那套（swconfig + CPU 口上的 VLAN 子接口）完全不同，老脚本要改
-          - 📦 只出 **144M 大分区（expand）** 一套镜像：profile `honor_fur-602-expand`，`ubi` 分区 @0x580000 起、114 MiB（`IMAGE_SIZE := 116736k`；习惯说的 144M 实际可用就是这 114 MiB，末尾 `Tracebak`/`foxfs` 与 NMBM 预留占掉剩下的），产出 `*-factory.bin` 与 `*-squashfs-sysupgrade.bin`。出厂 64M 布局不再编译，想要就在 `configs/mt7981-6.6.config` 里给 `CONFIG_TARGET_DEVICE_mediatek_filogic_DEVICE_honor_fur-602=y` 去注
-          - 🔁 日常升级用 `*-squashfs-sysupgrade.bin`；**从出厂布局换到 expand 必须重刷 `*-factory.bin`**（bl-mt798x 网页 failsafe：`http://192.168.1.1`，上传时在下拉里选目标布局，它顺手 `fw_setenv mtd_layout_label`）。从 hanwckf 老固件首次升上来要 `sysupgrade -F` 跳过兼容性检查
-          - 🧩 ATF 只编 MT7981 的两颗 BL2（`*mt7981-ram-ddr3-bl2.bin` / `*mt7981-ram-ddr4-bl2.bin`，UART 救砖按内存颗粒挑），mt7986/mt7988 的变体在 configs 里显式关掉
+          - 🏷️ 默认主机名: `AirE-<后 4 位>`，后缀是机身铭牌上那颗 WAN MAC 的后 4 位，首次开机现场读 `Factory@0x24` —— 不写死在镜像里、只生效一次，旧镜像留下的 `AP-`/`Air-` 默认名一并改掉。为什么不用 LAN 口那颗见 README
+          - 🌐 默认网络: **普通路由器**（未做纯 AP 化），`lan` = `br-lan`（`lan1`/`lan2`/`lan3` = `port@3`/`port@2`/`port@1`）、`wan` = DSA 逻辑口 `port@0`；`lan` 静态 `192.168.1.1`，刷机后直接访问 http://192.168.1.1
+          - 📦 只有 **144M 大分区（expand）** 一套（`ubi` 卷 @0x580000 起、114 MiB）：日常升级用 `*-expand-squashfs-sysupgrade.bin`；出厂 64M 布局（default）的设备首次刷机用 `*-expand-squashfs-factory.bin`，进 bl-mt798x 的网页 failsafe（http://192.168.1.1）上传、在下拉里选 expand（它顺手写 `mtd_layout_label`）。出厂布局本版不编，想要就在 `configs/mt7981-6.6.config` 里给 `…DEVICE_honor_fur-602=y` 去注；从 hanwckf 老固件首次升上来要 `sysupgrade -F` 跳过兼容性检查
+          - 🧩 附 UART 救砖用的两颗 MT7981 BL2：`mt7981-ram-ddr3-bl2.bin` / `mt7981-ram-ddr4-bl2.bin`（按内存颗粒挑一个；本机型没实测颗粒类型，两种各留一份）
+          - 🧹 本 Release 只保留本次编出的镜像，同一 tag 上的历史残留发版后自动清掉；清理失败只警告不判红
           ### 🧊 固件版本
+          - 固件源码：${{ env.REPO_URL }} @ ${{ env.REPO_BRANCH }}
           - 固件内核版本：${{ env.VERSION_KERNEL }}
-          - 已校验固件组件：${{ env.RELEASE_PACKAGES_INFO }}
-          - 固件编译前最后一次➦[主源码](${{ env.REPO_URL }})更新记录
+          - 已校验固件组件（版本明细见本次运行的 Job Summary）：${{ env.RELEASE_PACKAGES_INFO }}
+          - 编译前主源码最后一次提交
           - ${{ env.VERSION_INFO }}
     - name: Prune Stale Release Assets(清理发布页上的历史残留固件)
       if: steps.compile.outputs.status == 'success' && env.FIRMWARE_RELEASE == 'true'
