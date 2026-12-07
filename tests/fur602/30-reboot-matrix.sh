@@ -8,19 +8,17 @@
 #   ./30-reboot-matrix.sh --no-reboot            只抓一次快照，先看字段长什么样
 #   ./30-reboot-matrix.sh --only MAC,内存         只看名字里带这些字的判据
 #
-# 每轮抓一张「身份快照」（一次 SSH 往返取全部字段，见下面 SNAP），轮间做 diff，
-# 于是这三类问题会当场现形：
-#   1) 主机名/MAC 跨重启漂移 —— 本机型 u-boot 开着 CONFIG_NET_RANDOM_ETHADDR
-#      （bl-mt798x: configs/mt7981_honor_fur-602_multi_layout_defconfig），env 里没有
-#      ethaddr 时每次开机都是新随机 MAC；我们注入的 uci-defaults 直接读 Factory@0x24，
-#      所以主机名稳不稳跟它无关，两者要分开看（本脚本正好一把测出来）；
-#   2) uci-defaults 重复执行 —— /etc/uci-defaults/99_device_hostname 本该首次开机
-#      自删，还在就说明它没返回 0，或者每轮都是 failsafe 启动；
-#   3) overlay/内存逐轮劣化 —— rootfs_data 每次开机重建、可用内存一路下掉，
-#      都是「跑一晚上就死」的前兆，所以把 MemAvailable 也记进矩阵做趋势。
+# 每轮抓一张「身份快照」（一次 SSH 往返取全部字段，见下面 SNAP），轮间做 diff，三类问题当场现形：
+#   1) 主机名/MAC 跨重启漂移 —— 本机型 u-boot 开着 CONFIG_NET_RANDOM_ETHADDR，env 里没有 ethaddr
+#      时每次开机都是新随机 MAC；注入的 uci-defaults 直接读 Factory@0x24，所以主机名稳不稳跟它
+#      无关，两者要分开看；
+#   2) uci-defaults 重复执行 —— 99_device_hostname 本该首次开机自删，还在就说明它没返回 0，
+#      或者每轮都是 failsafe 启动；
+#   3) overlay/内存逐轮劣化 —— rootfs_data 每次开机重建、可用内存一路下掉，都是「跑一晚上就死」
+#      的前兆，所以把 MemAvailable 也记进矩阵做趋势。
 #
-# 原始数据都落在 $FUR602_OUT/reboot-matrix/ 下：round-N.env 是每轮快照，
-# round-N.err 是那次 ash 的报错，reboot-matrix.tsv 是汇总表（column -t -s'\t' 看）。
+# 原始数据落在 $FUR602_OUT/reboot-matrix/ 下：round-N.env 是快照，round-N.err 是那次 ash 的报错，
+# reboot-matrix.tsv 是汇总表（column -t -s'\t' 看）。
 #
 # 环境变量：见 lib.sh 头部。另加
 #   FUR602_REBOOT_SETTLE  重启后固定静置秒数（默认 30，等设备跑完开机脚本）
@@ -40,7 +38,7 @@ while [ $# -gt 0 ]; do
     --wait)      WAIT="${2:-240}"; shift 2 ;;
     --only)      ONLY="${2:-}"; shift 2 ;;
     --no-reboot) DO_REBOOT=0; shift ;;
-    -h|--help)   sed -n '2,33p' "$0"; exit 0 ;;
+    -h|--help)   sed -n '2,26p' "$0"; exit 0 ;;
     *) echo "未知参数：$1" >&2; exit 2 ;;
   esac
 done

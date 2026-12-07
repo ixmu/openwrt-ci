@@ -8,11 +8,11 @@
 #   ./20-evidence.sh --only 日志,分区      只收名字里带这些字的条目
 #   ./20-evidence.sh --list               只列要收的条目，不连设备
 #
-# 为什么值得一次收全：设备上没有 curl/tcpdump/jq，现场想「再多看一眼」就得再连一次
-# SSH；128 MiB 的机器 logread+dmesg 也就几百 KB，先全拽回来再离线看更快。
+# 为什么值得一次收全：设备上没有 curl/tcpdump/jq，想「再多看一眼」就得再连一次 SSH；
+# logread+dmesg 也就几百 KB，先全拽回来再离线看更快。
 #
-# 脱敏：wireless 的 key=、wpa_passphrase、/etc/shadow、authorized_keys 都过一遍
-# 再落盘（--show-secrets 关掉脱敏）。抓出来的包是要贴到 issue 里去的。
+# 脱敏：wireless 的 key=、wpa_passphrase、/etc/shadow、authorized_keys 都过一遍再落盘
+# （--show-secrets 关掉）。抓出来的包是要贴到 issue 里去的。
 #
 # 落盘结构：
 #   <时间戳>/meta.txt            采集时间、目标地址、本机与设备端工具版本
@@ -33,7 +33,7 @@ while [ $# -gt 0 ]; do
     --list)       DO_LIST=1; shift ;;
     --no-tar)     DO_TAR=0; shift ;;
     --show-secrets) REDACT=0; shift ;;
-    -h|--help)    sed -n '2,32p' "$0"; exit 0 ;;
+    -h|--help)    sed -n '2,22p' "$0"; exit 0 ;;
     *) echo "未知参数：$1" >&2; exit 2 ;;
   esac
 done
@@ -47,8 +47,8 @@ add() {   # add <文件名> <说明> <设备端命令> [secret]
   # secret：这条额外按「user:hash:」格式抹掉第二列（只有 /etc/shadow 那种用得上）
   ITEMS="$ITEMS$1"$'\t'$2$'\t'$3$'\t'${4:-}$'\n'
 }
-add openwrt_release   '发行版与版本'            'cat /etc/os-release 2>&1; echo ---; cat /etc/openwrt_release 2>&1; echo ---; . /etc/openwrt_release; echo "desc=$DISTRIB_DESCRIPTION"; true'  # 真机实测：/etc/openwrt_release 里没写 export，ash 里 . 进来只是本地变量，上一版 env | grep ^DISTRIB_ 于是收了个 0 行空条目；改成连 os-release 一起原样 cat，末行再把变量回显一次证明能 source
-add cmdline           '内核启动参数（看得出是从哪个卷启动的）' 'cat /proc/cmdline 2>&1; echo ---; cat /proc/cmdline 2>/dev/null | grep -q "[^ ]" || echo "（只有一个换行：SPI-NAND/UBI 启动，bl-mt798x 不往内核传参数，卷身份看 fw_env 与 mtd 两条）"; true'  # 真机实测 /proc/cmdline 的 st_size 就是 1（内容只有一个换行），所以 [ -s ] 判它非空、上一版加的回退文案一个字都没出，INDEX 里仍是 EMPTY；只能按内容判，不能按 stat 判
+add openwrt_release   '发行版与版本'            'cat /etc/os-release 2>&1; echo ---; cat /etc/openwrt_release 2>&1; echo ---; . /etc/openwrt_release; echo "desc=$DISTRIB_DESCRIPTION"; true'  # /etc/openwrt_release 没写 export，ash 里 . 进来只是本地变量；连 os-release 一起原样 cat，末行回显一次证明能 source
+add cmdline           '内核启动参数（看得出是从哪个卷启动的）' 'cat /proc/cmdline 2>&1; echo ---; cat /proc/cmdline 2>/dev/null | grep -q "[^ ]" || echo "（只有一个换行：SPI-NAND/UBI 启动，bl-mt798x 不往内核传参数，卷身份看 fw_env 与 mtd 两条）"; true'  # /proc/cmdline 只有一个换行，[ -s ] 会判它非空；只能按内容判，不能按 stat 判
 add board_name        '/tmp/sysinfo 里的板子名与兼容表' 'cat /tmp/sysinfo/board_name; echo ---; cat /tmp/sysinfo/model'
 add device_tree       'DTB model / compatible（tr 掉 NUL）' "cat /proc/device-tree/model | tr -d '\\000'; echo; cat /proc/device-tree/compatible | tr -d '\\000'; echo; ls -l /proc/device-tree/__symbols__ 2>/dev/null | head -40"
 add mtd               'Flash 分区表（双布局判据的原始数据）' 'cat /proc/mtd; echo ---; cat /proc/mtd 2>/dev/null | wc -l'
@@ -59,7 +59,7 @@ add mounts            '挂载表与只读位（overlay 是不是 rw 直接看这
 add df                '各挂载点用量与文件系统类型'  'df -k 2>&1; echo ---; df -T 2>&1; echo ---; df -h 2>&1'  # BusyBox df 没有 -i（实测 unrecognized option: i），inode 用量拿不了
 add fw_env            'U-Boot 环境变量全文（布局开关 mtd_layout_label 在这里）' 'fw_printenv 2>&1; echo ---CONFIG---; cat /etc/fw_env.config 2>&1'
 add env_cfg_source    'fw_env.config 落地结果与 ubootenv 段（分区偏移对不对）' 'cat /etc/fw_env.config 2>&1; echo ---UBI---; cat /etc/fw_env.config.ubi 2>&1; echo ---UCI---; uci show ubootenv 2>&1; echo ---DEFAULTS---; ls -l /etc/uci-defaults/ 2>&1; true'  # 真机实测：配置文件落在 /etc/fw_env.config（overlay 的 upper 里也有一份），不是 /etc/libubootenv/fw_env.config；生成它的 /etc/uci-defaults/30_uboot-envtools 首启跑完就自删，刷后机手上根本看不到，所以这条改成看落地结果 + ubootenv 段，末段列目录顺带证明 uci-defaults 已清空
-add netifd_status     '每个接口段的 ubus 状态（地址、路由、dns、proto）' 'for i in $(ubus list | grep ^network\.interface\. ); do echo "### $i"; ubus call $i status 2>&1; done'  # ubus 的 -t 是全局开关、必须写在命令名前面；上一版 ubus list -t network.interface 里它把 -t 当成了 timeout 参数，直接吐 usage，一个接口段都拿不到
+add netifd_status     '每个接口段的 ubus 状态（地址、路由、dns、proto）' 'for i in $(ubus list | grep ^network\.interface\. ); do echo "### $i"; ubus call $i status 2>&1; done'  # ubus 的 -t 是全局开关，必须写在命令名前面（写在后面会被当成 timeout 参数）
 add netifd_wireless   '无线运行时状态（radio/AP 起没起、错误码）' 'ubus call network.wireless status 2>&1'
 add net_devices       '链路层设备与 MAC（刷完机 br-lan 用的是哪颗 MAC）' 'ls -l /sys/class/net/; for d in /sys/class/net/*; do printf "%s mac=%s mtu=%s carrier=%s\n" "${d##*/}" "$(cat $d/address 2>/dev/null)" "$(cat $d/mtu 2>/dev/null)" "$(cat $d/carrier 2>/dev/null)"; done; echo ---BRIF---; for b in /sys/class/net/*/brif/*; do [ -e "$b" ] && echo "${b}"; done; true'
 add dt_mac_cells      '以太网 MAC 的 DT 来源（MAC 每轮重启就漂的根因证据）' 'find /sys/firmware/devicetree/base -print 2>/dev/null | grep -iE "nvmem-cell|nvmem-layout|macaddr|mac-address|partitions" | head -40; echo ---GMAC---; ls /proc/device-tree/soc/ethernet@15100000/mac@0/ 2>&1; echo ---SWITCH-PORTS---; for p in /proc/device-tree/soc/ethernet@15100000/mdio-bus/switch@1f/ports/port@*; do [ -d "$p" ] && echo "## $p" && ls "$p"; done; echo ---SYMBOLS---; ls /proc/device-tree/__symbols__/ 2>&1 | grep -iE "macaddr|factory|eeprom"; true'  # BusyBox 的 find 不跟随作为起点的符号链接：find /proc/device-tree -print 只吐 1 行（它本身），所以起点必须写 /sys/firmware/devicetree/base（真机实测 914 行）。真机结论：Factory 分区 partition@180000 的 nvmem-layout 里只有 eeprom@0、没有 macaddr@24，mac@0 只有 fixed-link/phy-mode，port@0..3 只有 label/name/reg，__symbols__ 里只有 factory 与 eeprom_factory_0 —— 内核拿不到 MAC，只能每轮编一颗随机的
@@ -71,14 +71,14 @@ add routes            '路由表与邻居（wan 有没有拿到默认路由）' 
 add dns               '解析配置与上游 DNS'       'cat /etc/resolv.conf 2>&1; echo ---; cat /tmp/resolv.conf.d/resolv.conf.auto 2>&1; echo ---; nslookup openwrt.org 127.0.0.1 2>&1; echo ---; nslookup openwrt.org 2>&1'  # BusyBox 1.36 的 nslookup 没有 -t（实测「invalid number」），带类型只能靠两次调用的差异自己看
 add nft_ruleset       'firewall4 实际下发的规则集' 'nft list ruleset 2>&1'
 add conntrack         '内核连接跟踪与 netfilter 计数（wan 区 REJECT 看这里）' 'cat /proc/net/nf_conntrack 2>/dev/null | head -30; echo ---; cat /proc/sys/net/netfilter/nf_conntrack_count /proc/sys/net/netfilter/nf_conntrack_max 2>&1; echo ---; nft -a list ruleset 2>&1 | grep -m 30 counter'  # 本镜像没有 iptables 命令行（fw4 只吃 nft）
-add iwinfo            '每个无线口的 SSID/信道/信号（有 iwinfo 才有内容）' 'iwinfo 2>&1; for i in $(iwinfo 2>/dev/null | awk "\$2==\"ESSID:\"{print \$1}"); do echo "### $i"; iwinfo "$i" info 2>&1; iwinfo "$i" scan 2>/dev/null | head -30; done'  # AP 口在本机型叫 phy0-ap0/phy1-ap0：上一版按 ls /sys/class/net | grep -E ^wl(an|ap) 取名，一次都没匹配上，逐口 info/scan 全缺
+add iwinfo            '每个无线口的 SSID/信道/信号（有 iwinfo 才有内容）' 'iwinfo 2>&1; for i in $(iwinfo 2>/dev/null | awk "\$2==\"ESSID:\"{print \$1}"); do echo "### $i"; iwinfo "$i" info 2>&1; iwinfo "$i" scan 2>/dev/null | head -30; done'  # AP 口在本机型叫 phy0-ap0/phy1-ap0，不按 wl(an|ap) 命名
 add wifi_hw           '无线固件与 EEPROM 落点（缺哪个 bin 一目了然）' 'ls -lR /lib/firmware/mediatek 2>&1; echo ---; sha256sum /lib/firmware/mediatek/* 2>&1; echo ---; f=$(grep -m1 Factory /proc/mtd | cut -d: -f1); echo "Factory 节点=/dev/$f"; head -c 64 "/dev/$f" 2>&1 | hexdump -C | head -5'
 add wifi_sysfs        'WMAC 的 platform device 与电源域（probe 失败时看这里）' 'ls -l /sys/kernel/debug/ieee80211/ 2>&1; echo ---; ls -l /sys/class/ieee80211/ 2>&1; echo ---; cat /sys/kernel/debug/ieee80211/phy0/mt76/tx_stats 2>/dev/null | head -20'
 add modules           '已加载模块与 modprobe 黑名单' 'awk "{print \$1}" /proc/modules | sort; echo ---; cat /lib/modprobe.d/* /etc/modprobe.d/* 2>/dev/null | head -40'
 add packages          '已安装包全清单（与 CI 名单比对用）' 'if command -v opkg >/dev/null; then opkg list-installed 2>&1 | sort; elif command -v apk >/dev/null; then apk info -vv 2>&1 | sort; else echo "没有 opkg/apk"; fi'
 add logread           'logread 全文（内核+daemon，含开机早期）' 'logread 2>&1'
 add dmesg             'dmesg 全文（NMBM/ubi/mt79 早期日志只有这里有）' 'dmesg 2>&1'
-add dmesg_fatal       '致命关键字命中行（大小写敏感；信息性关键字另列一段）' "dmesg 2>&1 | grep -nE 'Kernel panic|Internal error: Oops|Oops - |Unable to handle kernel|kernel BUG at|Call trace:|oom-kill:|Killed process|I/O error|uncorrectable' | tail -40; echo ---INFO---; dmesg 2>&1 | grep -inE 'nmbm|bmt|bad eraseblock|eeprom|caldata|ramoops|pstore' | tail -30; true"  # 真机实测：上一版带 -i 又收进裸的 Oops/BUG/nmbm，结果 5 条命中里 3 条是 ramoops、2 条是「NMBM has been successfully attached」，全不是故障；致命段改成大小写敏感 + 完整短语，信息性段单独列出
+add dmesg_fatal       '致命关键字命中行（大小写敏感；信息性关键字另列一段）' "dmesg 2>&1 | grep -nE 'Kernel panic|Internal error: Oops|Oops - |Unable to handle kernel|kernel BUG at|Call trace:|oom-kill:|Killed process|I/O error|uncorrectable' | tail -40; echo ---INFO---; dmesg 2>&1 | grep -inE 'nmbm|bmt|bad eraseblock|eeprom|caldata|ramoops|pstore' | tail -30; true"  # 致命段大小写敏感 + 完整短语：带 -i 或裸 Oops/BUG/nmbm 时，ramoops 和「NMBM has been successfully attached」都会算成故障；信息性关键字另列一段
 add boot_log          '开机各阶段耗时与 uci-defaults 痕迹' 'ls -l /tmp/.uci /overlay/.uci /overlay/upper/.uci 2>&1 | head -30; echo ---; ls -l /etc/uci-defaults/ 2>&1; echo ---; dmesg | head -25; echo ---; uptime; cat /proc/uptime'  # overlay 的 upperdir 是 /overlay/upper，所以 .uci 可能落在 /overlay/upper/.uci；debugfs 里没有 last_active_report 这个文件，早期阶段直接看 dmesg 前 25 行
 add services          'init 脚本运行状态'         'for s in /etc/init.d/*; do [ -x "$s" ] || continue; if "$s" running >/dev/null 2>&1; then echo "RUNNING  ${s##*/}"; else echo "stopped   ${s##*/}"; fi; done | sort'
 add procs             '进程表（看 wpad/dnsmasq/uhttpd/firewall4 的真实命令行）' 'ps -w 2>&1 | head -60'
@@ -88,7 +88,7 @@ add luci_www          'LuCI 静态资源与主题（白屏时先看这里）' 'l
 add i18n              '已落地的翻译包（中文支持判据的原始数据）' 'for d in /usr/lib/lua/luci/i18n /usr/share/luci/i18n; do echo "### $d"; ls -l "$d" 2>&1; done; echo ---; ls /usr/lib/lua/luci/i18n/ 2>/dev/null | grep -i zh'  # 真机 24.10 + LuCI 26.x 的 .lmo 在 /usr/lib/lua/luci/i18n，/usr/share/luci/i18n 根本不存在
 add uhttpd_certs      'HTTPS 证书与 uhttpd 配置' 'if [ -s /etc/uhttpd.crt ]; then ls -l /etc/uhttpd.crt /etc/uhttpd.key 2>&1; if command -v openssl >/dev/null; then openssl x509 -in /etc/uhttpd.crt -noout -subject -dates 2>&1; else echo "本镜像只带了 libopenssl（uhttpd/wpad 的依赖），没有 openssl 命令行：证书起止日期解不出来，这里只给指纹"; sha256sum /etc/uhttpd.crt 2>&1; fi; else echo "没有 /etc/uhttpd.crt：出厂 uhttpd.main.listen_https 是注释掉的，uhttpd 不听 443 就不会去生成证书（真机实测一致），不是缺生成器。生成器在不在看下一段"; fi; echo ---; ls -l /usr/sbin/px5g 2>&1; command -v px5g 2>&1; echo ---; uci show uhttpd 2>&1'
 add shadow            '/etc/shadow（已脱敏，只留字段结构）' 'cat /etc/shadow 2>&1' secret
-add dropbear          'dropbear 配置与授权 key（下次连不上时先看这里）' 'uci show dropbear 2>&1; echo ---; ls -l /etc/dropbear/ 2>&1; echo ---; for f in /etc/dropbear/authorized_keys /root/.ssh/authorized_keys; do echo "### $f"; cat "$f" 2>/dev/null || echo "（无）"; done; true'  # 真机实测：authorized_keys 只在 /root/.ssh/ 下，上一版 cat 不存在的 /etc/dropbear/authorized_keys 把整条 rc 拖成 1、状态被判 RC1，看着像抓坏了
+add dropbear          'dropbear 配置与授权 key（下次连不上时先看这里）' 'uci show dropbear 2>&1; echo ---; ls -l /etc/dropbear/ 2>&1; echo ---; for f in /etc/dropbear/authorized_keys /root/.ssh/authorized_keys; do echo "### $f"; cat "$f" 2>/dev/null || echo "（无）"; done; true'  # authorized_keys 只在 /root/.ssh/ 下；cat 不存在的 /etc/dropbear/authorized_keys 会把整条 rc 拖成 1，看着像抓坏了
 add cron              '计划任务（ramfree/smartdns 之类会不会自己动）' 'ls -lR /etc/crontabs/ 2>&1; echo ---; cat /etc/crontabs/root 2>&1; echo ---; ls -ld /etc/cron.* 2>&1; true'  # 真机实测：BusyBox 的 crontab -l 在没有 /etc/crontabs/root 时报「can't open root」，改用列目录——空目录本身就是「没有计划任务」的结论
 
 if [ "$DO_LIST" = 1 ]; then printf '%s\n' "$ITEMS" | awk -F'\t' 'NF>1{printf "%-18s %s\n",$1,$2}'; exit 0; fi

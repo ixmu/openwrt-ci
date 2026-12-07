@@ -7,23 +7,16 @@
 #   ./90-selftest.sh --keep         退出时留着假设备根与截获的片段（默认删掉）
 #   ./90-selftest.sh --verbose      把每阶段跑出来的判据行也打出来
 #
-# 为什么要有它
-# ------------
-# 这套工装是给「刚刷完、现场只有 SSH 能进」那一刻用的，脚本自己有 bug 就等于在最关键的
-# 时候掉链子。所以把它能在编译机上自证的部分全做成断言：
+# 这套工装是给「刚刷完、现场只有 SSH 能进」那一刻用的，脚本自己有 bug 就等于在最关键的时候
+# 掉链子，所以能自证的部分全做成断言。阶段 3 用 busybox 搭一个 chroot 假根当「假 FUR-602」，
+# 把发给设备的每一段 ash 片段截下来在这颗真 busybox 上跑一遍——没有 bash、没有 GNU coreutils
+# 的长选项、没有 gawk 的 strtonum，和真机一样，于是「这条判据在 BusyBox 上会静默少一半参数」
+# 这类问题会在推 CI 之前撞出来。假根里的 /proc/mtd、devicetree、ubus/uci/fw_printenv/opkg/
+# nft/ubinfo 全按真机现状（含双布局两套数）做 fixture，「出厂 MAC → AirE-2AA4」「三种布局证据
+# 交叉比对」这些核心判据是真的被算过一遍。
 #
-#   阶段 3 拿 busybox 搭一个 chroot 假根当「假 FUR-602」，把每个脚本发给设备的 ash 片段
-#   原样截下来、在这颗真 busybox 上跑一遍。设备上有的只是 BusyBox 1.x + ash + 一堆软链，
-#   没有 bash、没有 GNU coreutils 的长选项、没有 gawk 的 strtonum —— 假根里也同样没有。
-#   于是「这条判据在 BusyBox 上会静默少一半参数」这类问题会在推 CI 之前撞出来。
-#   假根里的 /proc/mtd、/proc/device-tree、/dev/mtd*、/etc/openwrt_release、ubus/uci/
-#   fw_printenv/opkg/nft/ubinfo 全是按真机现状（含双布局两套数）做的 fixture，
-#   所以「出厂 MAC → AirE-2AA4」「三种布局证据交叉比对」这些核心判据是真的被算过一遍。
-#
-# 退出码 = 失败断言条数（封顶 125）。四个阶段全跑一次约 2-3 分钟（阶段 3 的 chroot 与
-# 片段级检查占大头，阶段 1/2/4 各在秒级）。
-#
-# 需要 root（建 chroot + mknod）。非 root 时阶段 3 整段 SKIP，其余照跑。
+# 退出码 = 失败断言条数（封顶 125）。全跑一次约 2-3 分钟（阶段 3 的 chroot 与片段级检查占大头，
+# 阶段 1/2/4 各在秒级）。需要 root（建 chroot + mknod）；非 root 时阶段 3 整段 SKIP，其余照跑。
 # ============================================================================
 set -u -o pipefail
 HERE=$(dirname "$(readlink -f "$0")")
@@ -37,7 +30,7 @@ while [ $# -gt 0 ]; do
     --stage)  STAGE_WANT="${2:-}"; shift 2 ;;
     --keep)   KEEP=1; shift ;;
     --verbose) VERBOSE=1; shift ;;
-    -h|--help) sed -n '2,34p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,20p' "$0"; exit 0 ;;
     *) echo "未知参数：$1" >&2; exit 2 ;;
   esac
 done
@@ -151,9 +144,8 @@ parse_case() {   # parse_case <写法> <期望user> <期望addr> <期望port>
   expect_eq "$n port" "$4" "$F602_PORT"
 }
 # ssh_argv_case <用例名> <FUR602_CONTROLMASTER>
-# 只跑到「argv 拼装 + cm_stop 清理」这一层：FUR602_AUTH=key 那条分支不做鉴权探测，
-# 全程不碰网络（-O exit 撞不到 master，立刻返回）。192.0.2.0/24 是 TEST-NET-1，
-# 万一将来有人把这里改成真连接也不会打到别人的设备上。
+# 只跑到「argv 拼装 + cm_stop 清理」这一层：FUR602_AUTH=key 那条分支不做鉴权探测，全程不碰网络。
+# 192.0.2.0/24 是 TEST-NET-1，将来有人把这里改成真连接也不会打到别人的设备上。
 ssh_argv_case() {
   local name=$1 cmw=$2 rc=0 f detail
   f="${TMPDIR:-/tmp}/fur602-argv.$$.$cmw"
@@ -301,9 +293,8 @@ mtd0: 00100000 00020000 "BL2"'
   eval "$_devq_saved"
 
   # ---- f602_wireless_aps：两种 netifd 形状都要吃，第 4 列（config htmode）是新加的 ----
-  # 真机 24.10 走 interfaces[]；老 netifd 走 devices{}（以接口名为键）。10 的
-  # 「AP <if> 实际带宽 vs 期望」第 4 列取自这里，形状认错 → 整条判据静默 SKIP，
-  # 于是「2.4G 到底在跑 HE20 还是 HE40」这条真机最常问的问题就没了答案。
+  # 真机 24.10 走 interfaces[]，老 netifd 走 devices{}。10 的「AP 实际带宽 vs 期望」第 4 列取自
+  # 这里，形状认错 → 整条判据静默 SKIP，「2.4G 到底跑 HE20 还是 HE40」就没答案了。
   if command -v jq >/dev/null 2>&1; then
     _aps_if='{"radio0":{"up":true,"config":{"htmode":"HE40"},"interfaces":[
               {"section":"d_r0","ifname":"phy0-ap0","config":{"mode":"ap"}}]},
@@ -390,13 +381,10 @@ fr_env_set() {
   return 0
 }
 
-# fakeroot_set_mtd_sysfs：按假根当前那份 /proc/mtd 造出 /sys/class/mtd/mtdN/{name,flags}
-# 和 mtdNro。真机实测（probe32）：
-#   mtd0 BL2 0x0 | mtd1 u-boot-env 0x400 | mtd2 Factory 0x0 | mtd3 Trace 0x400
-#   mtd4 FIP  0x0 | mtd5 ubi 0x400
-# 而每个 mtdNro（同一分区的只读字符设备）目录也在，但没有 name/flags 两个属性、读出来
-# 是空串 —— 10 里那条「空 flags 被补成 0x、算式语法错」的坑就是它逼出来的，所以夹具
-# 必须连 mtdNro 一起造，别只造看起来干净的那一半。
+# fakeroot_set_mtd_sysfs：按假根当前那份 /proc/mtd 造出 /sys/class/mtd/mtdN/{name,flags} 和
+# mtdNro。真机实测：mtd0 BL2 0x0 | mtd1 u-boot-env 0x400 | mtd2 Factory 0x0 | mtd3 Trace 0x400
+# | mtd4 FIP 0x0 | mtd5 ubi 0x400。mtdNro 目录也在但没有 name/flags、读出来是空串——10 里那个
+# 「空 flags 被补成 0x、算式语法错」的坑就是它逼出来的，所以夹具必须连 mtdNro 一起造。
 fakeroot_set_mtd_sysfs() {
   local i nm fl
   sed -n 's/^mtd\([0-9]*\):[[:space:]]*[0-9a-fA-F]*[[:space:]]*[0-9a-fA-F]*[[:space:]]*"\(.*\)"$/\1\t\2/p' \
@@ -417,13 +405,10 @@ fakeroot_set_mtd_sysfs() {
 fakeroot_build() {
   local bb pkg l
   bb=$(command -v busybox) || return 1
-  # 目录清单照真机口径重做（取证包 raw/ 下逐个对过）：
-  #   · 1e130000.syscon 是 mt7622/mt7986 那一支的地址，本机型没这东西，删掉；
-  #     片内 WMac 的真实平台设备叫 18000000.wifi（DTS 节点名），驱动目录叫 mt798x-wmac；
-  #   · sys/class/mtd 是「引导分区是只读的 / ubi 分区可写」两条判据的数据源，必须造；
-  #   · etc/crontabs 出厂是个空目录（不是没有这个目录），20 的 cron 条目按列目录取；
-  #   · www/luci-static/{argon,bootstrap} 是「LuCI 默认主题在位」要 stat 的对象；
-  #   · root/.ssh 才是真机上放 authorized_keys 的地方（dropbear 的两个位置里它优先）。
+  # 目录清单照真机口径：1e130000.syscon 是 mt7622/mt7986 那一支的地址、本机型没有，片内 WMac
+  # 叫 18000000.wifi（驱动目录 mt798x-wmac）；sys/class/mtd 是「引导分区只读 / ubi 可写」两条
+  # 判据的数据源；etc/crontabs 出厂是空目录（不是没有）；www/luci-static/{argon,bootstrap} 是
+  # 「默认主题在位」要 stat 的对象；authorized_keys 在 root/.ssh（dropbear 两个位置里它优先）。
   mkdir -p "$FR"/{bin,sbin,usr/bin,usr/sbin,etc/uci-defaults,etc/hotplug.d,etc/dropbear,etc/crontabs,etc/config,root/.ssh,proc/sys/kernel/random,sys/firmware/devicetree/base,proc/net,sys/class/net,sys/class/ieee80211,sys/class/mtd,sys/class/ubi,sys/class/thermal,sys/bus/platform/drivers,sys/devices/platform/18000000.wifi,dev,tmp/tmp,overlay,lib/firmware/mediatek,mnt,mtd,www/luci-static/argon,www/luci-static/bootstrap,www/luci-static/resources}
   cp "$bb" "$FR/bin/busybox"; chmod 755 "$FR/bin/busybox"
   # busybox 是动态链接的，把依赖（含 PIE 的 ld.so）一并搬进去
@@ -432,11 +417,10 @@ fakeroot_build() {
     [ -f "$l" ] || continue
     mkdir -p "$FR$(dirname "$l")"; cp -f "$l" "$FR$l"
   done
-  # 假根里能跑的命令 = 固件里真有的命令，清单不写死在这，从 busybox-applets.txt 快照叠
-  # 种子里的 BUSYBOX_DEFAULT_* 开关算出来（见 f602_busybox_firmware_cmds）。故意不链 reboot/halt/poweroff/dmesg/logread/sysupgrade/ubi*，
-  # 它们要么被下面做成脚本桩（假根里真执行 busybox reboot 重启的是这台编译机），
-  # 要么压根不在镜像里（od/stat/timeout/usleep/blockdev 在种子里是 is not set）——
-  # 「设备端片段里用了 od」这种错就是靠这个缺席暴露出来的。
+  # 假根里能跑的命令 = 固件里真有的命令，不写死在这里，从 busybox-applets.txt 叠种子开关算
+  # （见 f602_busybox_firmware_cmds）。故意不链 reboot/halt/poweroff/dmesg/logread/sysupgrade/ubi*：
+  # 它们要么被做成脚本桩（假根里真执行 busybox reboot 重启的是这台编译机），要么压根不在镜像里
+  # （od/stat/timeout/usleep/blockdev 是 is not set）——「设备端片段里用了 od」就靠这个缺席暴露。
   for pkg in $(f602_busybox_applets "$bb"); do
     ln -sf busybox "$FR/bin/$pkg"
   done
@@ -450,11 +434,9 @@ EOF
   [ -e "$FR/bin/sh" ] || ln -sf busybox "$FR/bin/sh"   # 兜底：SH_IS_ASH 在种子里被注掉时也得有 /bin/sh
   [ -e "$FR/dev/null" ] || mknod -m 666 "$FR/dev/null" c 1 3
   [ -e "$FR/dev/zero" ] || mknod -m 666 "$FR/dev/zero" c 1 5
-  # /dev/null 光有节点还不够：容器里的 device cgroup 只放行运行时自己建的那几个节点，
-  # 我们 mknod 出来的 open() 会直接 EPERM，于是每一条 2>/dev/null 都会变成
-  # 「can't create /dev/null: Permission denied」+ 该片段整条命令失败（真机上没这问题，
-  # 是假根的坑）。把宿主机的 /dev/null bind 过来解决；bind 不动就退化成普通空文件——
-  # 设备端片段只把它当垃圾桶（全文里没有一处 test -c /dev/null），退化不影响判据。
+  # /dev/null 光有节点不够：容器的 device cgroup 只放行运行时自己建的那几个节点，mknod 出来的
+  # open() 直接 EPERM，每条 2>/dev/null 都会变成「Permission denied」+ 整条片段失败（真机没这问题，
+  # 是假根的坑）。bind 不动就退化成普通空文件：设备端片段只把它当垃圾桶，没有一处 test -c。
   if mount --bind /dev/null "$FR/dev/null" 2>/dev/null; then
     printf '%s\n' "$FR/dev/null" >> "$WORK/mounts"
     _F602_DEVNULL='bind /dev/null（真设备节点）'
@@ -522,23 +504,17 @@ EOF
 exit 1
 EOF
   done
-  # /etc/init.d/firewall 单独造：真机上这类脚本有四种形状，判据口径各不相同（见 10 里
-  # 「服务与日志」那段注释）——
-  #   常驻服务   ：running rc=0，status 打 RUNNING <name>
-  #   fw4 下发器 ：running rc=1，status 打「active with no instances」且 rc=0（真机实测）
-  #   停用服务   ：running rc=1，status 也 rc=1
-  #   rc.d 壳    ：status 只回一句 Syntax: …
-  # firewall 已从 running 名单里拿掉、只 note status 原文，所以夹具给的是真机那一句原话，
-  # 而不是再补一条假的 running。
+  # /etc/init.d/firewall 单独造：真机上这类脚本有四种形状，判据口径各不相同（见 10 的「服务与日志」）——
+  #   常驻服务：running rc=0，status 打 RUNNING <name>；fw4 下发器：running rc=1、status rc=0 且
+  #   打「active with no instances」；停用服务：两者都 rc=1；rc.d 壳：status 只回一句 Syntax: …
+  # firewall 已从 running 名单里拿掉、只 note status 原文，所以夹具给真机那一句原话，不补假的 running。
   fxe /etc/init.d/firewall <<'EOF'
 #!/bin/sh
 [ "$1" = status ] || exit 1
 printf 'active with no instances\n'
 EOF
-  # 真机（luci 26.x）的简中包全在 /usr/lib/lua/luci/i18n/<名>.zh-cn.lmo，
-  # /usr/share/luci/i18n 压根不存在（raw/i18n.txt 里那行 ls 报错就是证据）。
-  # 10 的两个候选目录都会扫，夹具按真的这份摆：路径、文件名（不带 luci-i18n- 前缀、
-  # 不是连字符而是 base.zh-cn.lmo）、条目数（出厂 10 个）三处都对上真机。
+  # 真机（luci 26.x）的简中包全在 /usr/lib/lua/luci/i18n/<名>.zh-cn.lmo，/usr/share/luci/i18n
+  # 压根不存在。10 的两个候选目录都会扫，夹具按真的这份摆：路径、文件名、条目数三处对上真机。
   fxd /usr/lib/lua/luci/i18n
   for l in base firewall msd_lite package-manager ramfree smartdns ttyd upnp vlmcsd wol; do
     : > "$FR/usr/lib/lua/luci/i18n/$l.zh-cn.lmo"
@@ -602,12 +578,10 @@ EOF
    0: 00000000000000000000000000000000:0035 00000000000000000000000000000000:0000 0A 00000000:00000000 00:00000000 00000000     0        0 333 1 0 2 0
    1: 01000000000000000000000001000000:01BB 00000000000000000000000000000000:0000 01 00000000:00000000 00:00000000 00000000     0        0 444 1 0 2 0
 EOF
-  # 逐行照抄 raw/mounts.txt 的 /proc/mounts 段。三处关键差异都是判据在吃的：
-  #   · 只读的那条挂在 /rom 上（squashfs），可写的根是 overlayfs:/overlay → /，
-  #     上一版写成「/dev/root / squashfs ro」，跟真机的挂载点划分不一样；
-  #   · /overlay 的 ubifs 选项里带 assert=read-only（真机就是带这一串还判 rw 通过），
-  #     10 的 grep " /overlay ubifs .*rw" 要吃得到；
-  #   · tmpfs /dev 之前还有一行 devtmpfs 没有：真机上 /dev 是 tmpfs，夹具也别造。
+  # 逐行照抄真机的 /proc/mounts。三处关键差异都是判据在吃的：只读那条挂在 /rom 上（squashfs），
+  # 可写的根是 overlayfs:/overlay → /（写成「/dev/root / squashfs ro」就和真机的挂载点划分不一样）；
+  # /overlay 的 ubifs 选项带 assert=read-only（真机就是带这一串还判 rw 通过），10 的 grep 要吃得到；
+  # 真机上 /dev 是 tmpfs、没有 devtmpfs 那一行，夹具也别造。
   fx /proc/mounts <<'EOF'
 /dev/root /rom squashfs ro,relatime,errors=continue 0 0
 proc /proc proc rw,nosuid,nodev,noexec,relatime 0 0
@@ -623,11 +597,9 @@ bpffs /sys/fs/bpf bpf rw,nosuid,nodev,noexec,noatime,mode=700 0 0
 pstore /sys/fs/pstore pstore rw,nosuid,nodev,noexec,noatime 0 0
 EOF
   printf '1234\n' > "$FR/proc/sys/kernel/random/boot_id"
-  # 真机口径（raw/wifi_sysfs.txt）：平台设备叫 18000000.wifi（不是老 SoC 的
-  # 1e130000.wmac），驱动目录叫 mt798x-wmac（mt76 给 filogic 片内 WMac 统一成的名字），
-  # 一颗 DBDC 的 WMac 注册出 phy0/phy1 两个 ieee80211 实例。
-  # 「wiphy 数量」判 phy0+phy1 两个；「phy 挂在片内 WMac 驱动下」判的是
-  # readlink -f phy*/device/driver 这一串，少一环它就静默变空，所以每条 link 都要造。
+  # 真机口径：平台设备叫 18000000.wifi（不是老 SoC 的 1e130000.wmac），驱动目录叫 mt798x-wmac，
+  # 一颗 DBDC 的 WMac 注册出 phy0/phy1 两个实例。「wiphy 数量」判两个；「phy 挂在片内 WMac 驱动下」
+  # 判的是 readlink -f phy*/device/driver 这一串，少一环就静默变空，所以每条 link 都要造。
   fxd /sys/class/ieee80211
   fxd /sys/devices/platform/18000000.wifi
   fxd /sys/bus/platform/drivers/mt798x-wmac
@@ -636,17 +608,14 @@ EOF
     fxd "/sys/class/ieee80211/$p"
     ln -sf ../../../devices/platform/18000000.wifi "$FR/sys/class/ieee80211/$p/device" 2>/dev/null || true
   done
-  # 真机 /sys/class/net 下就这些名字（raw/net_devices.txt）：DSA 的 CPU 口 eth0 +
-  # 三个用户口 lan1..lan3 + wan + 桥 br-lan + 两个 AP 网卡 phy0-ap0/phy1-ap0 + lo。
-  # 没有 eth1..eth5、没有 lan0、也没有 wlan0/wlan1（24.10 的 AP 网卡名就是 phyN-apN）。
-  # MAC 分两段造，每段都有真机出处（raw/net_devices.txt + Factory 前 0x30 字节）：
-  #   · 两个 AP 口 = 出厂值：phy0=Factory@0x04 的 08:84:fb:0e:2a:a5、
-  #     phy1=@0x0a 的 …:2a:a6（mt76 走 eeprom cell 拿的，现网镜像上已经是对的）；
-  #   · 五个有线口按「DTS 补上 mac-address cell 之后」的应有形态写死：lan 侧
-  #     （eth0/lan1..lan3/br-lan）= Factory@0x2a 的 …:2a:a3、wan = @0x24 的 …:2a:a4。
-  #     现网那批镜像（r0-84a5225 及更早）上这五颗还是每轮重编的随机 MAC，10 的
-  #     「网卡 MAC 取自 Factory」在真机上因此走 SKIP（不是 FAIL）；反向夹具
-  #     fakeroot_mac_cells off/stale 就是拿来复现那一形态的。
+  # 真机 /sys/class/net 下就这些名字：DSA 的 CPU 口 eth0 + 三个用户口 lan1..lan3 + wan + 桥 br-lan
+  # + 两个 AP 网卡 phy0-ap0/phy1-ap0 + lo。没有 eth1..eth5、没有 lan0、也没有 wlan0/wlan1。
+  # MAC 分两段造（出处：真机 net_devices.txt + Factory 前 0x30 字节）：
+  #   · 两个 AP 口 = 出厂值：phy0 = Factory@0x04 的 08:84:fb:0e:2a:a5、phy1 = @0x0a 的 …:2a:a6
+  #     （mt76 走 eeprom cell 拿的，现网镜像上已经是对的）；
+  #   · 五个有线口按「DTS 补上 mac-address cell 之后」的应有形态写死：lan 侧（eth0/lan1..lan3/
+  #     br-lan）= @0x2a 的 …:2a:a3、wan = @0x24 的 …:2a:a4。现网那批镜像上这五颗还是每轮重编的
+  #     随机 MAC，10 的那条判据在真机上走 SKIP（不是 FAIL）；反向夹具 off/stale 就用来复现它。
   for i in eth0 lan1 lan2 lan3 wan br-lan phy0-ap0 phy1-ap0 lo; do
     fxd "/sys/class/net/$i"
   done
@@ -675,12 +644,10 @@ HONOR FUR-602/603 (stock layout)
 EOF
   printf 'honor,fur-602\000mediatek,mt7981\000' > "$DTBASE/compatible"
   printf 'HONOR FUR-602/603 (stock layout)\000'  > "$DTBASE/model"
-  # 真机就一格 memory@40000000，#address-cells/#size-cells 都是 2 → reg 16 字节大端
-  # （基址 0x40000000、容量 0x10000000 = 256MiB，raw/device_tree.txt 逐字节核过）。
-  # 「内存容量（DT memory reg）」那条判据读的就是这个文件；不给的话它永远 SKIP。
-  # DTBASE 已经是「$FR 下的宿主绝对路径」，不能再交给 fxd —— fxd 会再补一次 $FR 前缀，
-  # 目录建到 $FR$FR/sys/… 上去了，下一行重定向直接 No such file，reg 从没落盘，
-  # 「内存容量（DT memory reg）」于是长期走 SKIP 分支（自测里看着正常，其实没验过）。
+  # 真机就一格 memory@40000000，cells 都是 2 → reg 16 字节大端（基址 0x40000000、容量 0x10000000
+  # = 256MiB，逐字节核过）。「内存容量（DT memory reg）」那条读的就是这个文件，不给它永远 SKIP。
+  # DTBASE 已经是 $FR 下的宿主绝对路径，不能再交给 fxd（会再补一次 $FR 前缀，reg 从没落盘，
+  # 那条判据于是长期走 SKIP 分支，自测里看着正常其实没验过）。
   mkdir -p "$DTBASE/memory@40000000"
   printf '\000\000\000\000\100\000\000\000\000\000\000\000\020\000\000\000' > "$DTBASE/memory@40000000/reg"
   # 真机上是 /proc/device-tree -> /sys/firmware/devicetree/base（反过来的没有），
@@ -725,12 +692,10 @@ case $me in
     printf '%s=%s\n' "$k" "$v" >> "$env_file"
     ;;
   fw_printsys|fw_setsys) exit 0 ;;
-  # —— UBI：真机这颗是 mtd-utils 2.2.1，ubinfo 输出的是**键值表**（raw/ubinfo.txt），
-  #    一行式汇总那是 1.x 的形态。lib.sh 里 f602_ubinfo_pebs / _reserved 两条 sed
-  #    吃的就是这张表的字段名，字段名和排版改一个字，两条判据立刻静默 SKIP。
-  #    数字按 /proc/mtd 现算：default=512 个 PEB、expand=912 个（LEB 126976 字节），
-  #    17 个物理擦块被 NMBM/BMT 预留（真机实测值，与布局无关）。
-  #    MiB 用整数除法 + 一位小数拼，别写 %.1f：busybox 的 printf 不保证有浮点。
+  # —— UBI：真机这颗是 mtd-utils 2.2.1，ubinfo 输出**键值表**（一行式汇总是 1.x 的形态）。
+  #    lib.sh 里两条 sed 吃的就是这张表的字段名，字段名或排版改一个字，两条判据立刻静默 SKIP。
+  #    数字按 /proc/mtd 现算：default=512 个 PEB、expand=912 个（LEB 126976 字节），17 个物理
+  #    擦块被 NMBM/BMT 预留（真机实测，与布局无关）。MiB 用整数除法拼，busybox printf 不保证浮点。
   ubinfo)
     n=$(awk '/"ubi"/{print $2}' /proc/mtd | head -n1)
     n=$((16#${n:-0})); pebs=$(( n / 131072 )); bytes=$(( pebs * 126976 ))
@@ -775,9 +740,8 @@ case $me in
   apk) opkg "$@" ;;
   # —— netifd/ubus
   ubus)
-    # `ubus [-t N] [-v] call <对象> [<方法>] [参数…]`：先剥开关、再剥 call，
-    # 才能拿到对象名。早先看的是 $2（=方法名 board/status），全都掉进 *) 返回 {}，
-    # 于是机型、无线、接口地址一类的判据在假根里一律拿不到东西。
+    # `ubus [-t N] [-v] call <对象> [<方法>] [参数…]`：先剥开关、再剥 call 才能拿到对象名；
+    # 只看 $2 的话拿到的是方法名，机型/无线/接口地址一类判据全掉进 *) 返回 {}。
     while [ $# -gt 0 ]; do
       case $1 in
         -t) if [ $# -ge 2 ]; then shift 2; else shift; fi ;;
@@ -838,10 +802,8 @@ case $me in
       'network.lan.device') printf 'br-lan\n' ;;
       'network.wan.device') printf 'wan\n' ;;
       luci.main.lang)      printf 'auto\n' ;;
-      # 真机出厂 mediaurlbase = /luci-static/argon：argon 包把主题注册进 themes 表，
-      # 但本项目的 uci-defaults 不改用户配置，所以「默认主题在位」判据实际判的是
-      # /www/luci-static/argon 这个目录还在不在（保配置升级时它最容易掉）。
-      # 夹具的 www 目录里必须给出同名目录，否则这条只能等真机才跑到。
+      # 真机出厂 mediaurlbase = /luci-static/argon：本项目的 uci-defaults 不改用户配置，所以
+      # 「默认主题在位」实际判的是 /www/luci-static/argon 目录还在不在（保配置升级时它最容易掉）。
       luci.main.mediaurlbase) printf '/luci-static/argon\n' ;;
       luci.themes.argon)   printf '/luci-static/argon\n' ;;
       luci.themes.bootstrap) printf '/luci-static/resources/bootstrap\n' ;;
@@ -852,12 +814,10 @@ case $me in
       *) exit 1 ;;
     esac
     ;;
-  # nft list ruleset：真机上表名就叫 fw4，链名带 zone 后缀（raw/nft_ruleset.txt）。
-  # 上一版给的是自造的 table inet filter + bridge filter，结果四条防火墙判据里
-  # 「wan 区有独立输入链 / wan 区默认拒绝在位 / 源 NAT 已下发」在假根里一律走
-  # 「拿不到」那一支，等于三条判据从没被测过。这里按 fw4 的真实形状造，
-  # 该 grep 到的四处（chain input_wan、jump reject_from_wan、oifname "wan" jump
-  # srcnat_wan、fullcone）逐个给足；表末尾另附 dnsmasq 那张小表，也是真机有的。
+  # nft list ruleset：真机上表名就叫 fw4，链名带 zone 后缀，夹具得按 fw4 的真实形状造，
+  # 否则四条防火墙判据里有三条在假根里一律走「拿不到」那一支，等于从没被测过。
+  # 该 grep 到的四处（chain input_wan、jump reject_from_wan、oifname "wan" jump srcnat_wan、
+  # fullcone）逐个给足；表末尾另附 dnsmasq 那张小表，也是真机有的。
   nft)
     [ "$1" = -a ] && shift
     printf 'table inet fw4 {\n'
@@ -883,10 +843,9 @@ case $me in
     printf 'table inet dnsmasq {\n\tchain dnsmasq {\n'
     printf '\t\tip daddr 224.0.0.251 udp th dport 5353 counter packets 0 bytes 0 accept\n\t}\n}\n'
     ;;
-  # 真机 iwinfo（raw/iwinfo.txt）：口名后两格 + ESSID: 带引号，续行 10 个空格。
-  # 上一版写的「ESS ID」是老版 iwinfo 的词，10 在没有 jq 时按第二列等于 ESSID: 筛，
-  # 那种写法一个口都认不出来；口名也早就不是 wlanN 而是 phyN-apN 了。
-  # HT Mode 一栏 2G 侧是 HE20：出厂 channel=auto，ACS 挑了 20MHz，不是缺陷（真机复核过）。
+  # 真机 iwinfo：口名后两格 + ESSID: 带引号，续行 10 个空格。「ESS ID」是老版 iwinfo 的词，
+  # 按第二列等于 ESSID: 筛一个口都认不出来；口名也不是 wlanN 而是 phyN-apN。
+  # HT Mode 一栏 2G 侧是 HE20：出厂 channel=auto，ACS 挑了 20MHz，不是缺陷。
   iwinfo)
     printf 'phy0-ap0  ESSID: "AirE-2AA4-2G"\n'
     printf '          Access Point: 08:84:FB:0E:2A:A5\n'
@@ -905,16 +864,12 @@ case $me in
     esac
     ;;
   mtd) printf 'mtd /dev/mtd2 8192\n'; exit 0 ;;
-  # busybox nc：设备本机的 HTTP 自探（lib.sh 的 f602_dev_http）只读一行请求行，
-  # 应答形状由这个桩决定。三处细节正是判据在验的东西：
-  #   ① 头与头之间是 CRLF，空行是「裸 \r + 换行」。f602_dev_http 用 sed '"'"'1,/^.$/d'"'"'
-  #      切正文，空行少一个字符（写成两列）正文长度就会算成整个应答，那条判据的
-  #      「正文 N 字节」就是假的；
-  #   ② 未登录访问 /cgi-bin/luci 回 403 + x-luci-login-required（真机全小写头），
-  #      不是 200 也不是 302 —— LuCI 26.x 是 ucode CGI，这就是它的「请去登录」；
-  #   ③ 静态资源回 200，证明 docroot 也通（CGI 通不代表静态通）。
-  # 这里不能用无变量的 read：它会写 REPLY，而 stage4 的变量卫生规则把 REPLY 列为
-  # 「shell 内置变量不许赋值」（90 自己也在这条的检查范围内）。
+  # busybox nc：设备本机的 HTTP 自探（lib.sh 的 f602_dev_http）只读一行请求行，应答形状由这个桩
+  # 决定。三处细节正是判据在验的东西：① 头与头之间是 CRLF、空行是「裸 \r + 换行」——正文切分用的
+  #    是 sed '1,/^.$/d'，空行少一个字符正文长度就会算成整个应答；② 未登录访问 /cgi-bin/luci 回
+  #    403 + x-luci-login-required（真机全小写头），不是 200 也不是 302 —— LuCI 26.x 是 ucode CGI；
+  #    ③ 静态资源回 200，证明 docroot 也通（CGI 通不代表静态通）。
+  # 这里不能用无变量的 read：它会把 read 的退出码当门，而该桩要按协议分流（详见下一行注释）。
   nc)
     IFS= read -r rq
     path=$(printf '%s' "$rq" | awk '{print $2}')
@@ -934,12 +889,11 @@ case $me in
       "$code" "$hdr" "$n"
     printf '%s' "$body"
     ;;
-  # —— 日志：整份换成真机 dmesg 里那些「看着吓人但其实正常」的原文（raw/dmesg.txt 逐行抄）。
-  #    这条夹具的全部意义在于喂饱那条大小写敏感的致命错误判据：上一版只喂了干净行，
-  #    于是 fatal_pat 从来没在真噪音上跑过一次，第一版 -i 的 ramoops↔Oops 误判就是这么漏掉的。
-  #    现在这份里含 ramoops（大小写敏感下不命中 Oops，30 的 -i 统计下计 3 条基线）、
-  #    含 ubi warning（不含 : error）、含 NMBM/BMT（不含 error），全都该 PASS。
-  #    「保留区」那条 note 数的是 reserved mem 行数，真机 5 块，这里也给 5 行。
+  # —— 日志：整份换成真机 dmesg 里那些「看着吓人但其实正常」的原文（逐行抄）。这条夹具的
+  #    全部意义在于喂饱那条大小写敏感的致命错误判据：只喂干净行的话，fatal_pat 从没在真
+  #    噪音上跑过一次（-i 会把 ramoops 误判成 Oops）。现在这份含 ramoops（大小写敏感下不
+  #    命中 Oops）、含 ubi warning（不含 : error）、含 NMBM/BMT（不含 error），全都该 PASS；
+  #    reserved mem 给 5 行。
   dmesg)
     printf '[    0.000000] Linux version 6.6.93 (selftest@buildhost) #0\n'
     printf '[    0.000000] OF: reserved mem: 0x0000000042ff0000..0x0000000042ffffff (64 KiB) map non-reusable ramoops@42ff0000\n'
@@ -954,11 +908,9 @@ case $me in
     printf '[    0.909411] NMBM management region starts at block 960 [0x07800000]\n'
     printf '[    0.931249] NMBM has been successfully attached\n'
     printf '[    1.373582] ubi0 warning: ubi_eba_init: cannot reserve enough PEBs for bad PEB handling, reserved 17, need 19\n'
-    # 「generated random MAC address」这一句不再写死在桩里：10 的「网卡 MAC 取自
-    # Factory（DTS nvmem cell）」要数它，而默认夹具是「DTS 补上 mac-address cell 之后」
-    # 的应有形态（MAC 不漂 → dmesg 里没这句）。改从一个可选文件读，反向夹具
-    # fakeroot_mac_cells off/stale 只要往 $FR/tmp/selftest-dmesg-extra 里追加一行，
-    # 就能把这句请回来，三种形态共用同一份桩。
+    # 「generated random MAC address」不写死在桩里：默认夹具是「DTS 补上 cell 之后」的应有形态
+    # （MAC 不漂 → dmesg 里没这句）。改从可选文件读，反向夹具 off/stale 只要往
+    # $FR/tmp/selftest-dmesg-extra 追加一行就能把这句请回来，三种形态共用同一份桩。
     if [ -f /tmp/selftest-dmesg-extra ]; then cat /tmp/selftest-dmesg-extra; fi
     printf '[    6.300000] ubi0: attaching mtd5\n'
     printf '[    6.900000] ubi0: scanning is finished\n'
@@ -973,19 +925,15 @@ case $me in
     printf 'selftest: kernel: Linux version 6.6.93\n'
     printf 'selftest: procd: -ubus- started\n'
     printf 'selftest: netifd: interface lan setup\n'
-    # 真机每次 ACS 之后都会有的两行（2026-12-06 家享环境取证原样，pri/sec 也照抄）。
-    # 默认夹具刻意做成「config htmode=HE40 而 iwinfo htmode=HE20」，这两行就是
-    # 「AP phy0-ap0 实际带宽 vs 期望」用来归因的证据 —— 少了它们，降级分支虽然还走，
-    # 但只能报「logread 里没有 20/40 那句」，等于把真机上最常见的那条路径没测到。
+    # 真机每次 ACS 之后都会有的两行（pri/sec 照抄）。默认夹具刻意做成「config HE40 而 iwinfo HE20」，
+    # 这两行就是带宽判据用来归因的证据；少了它们，降级分支虽然还走，但那条真机上最常见的路径没测到。
     printf 'selftest: daemon.notice hostapd: 20/40 MHz operation not permitted on channel pri=1 sec=5 based on overlapping BSSes\n'
     printf 'selftest: daemon.notice hostapd: Fallback to 20 MHz\n'
     ;;
-  # —— iw：真机 /usr/sbin/iw（iw 6.9，2026-12-06 实测在位）。10 的带宽判据只吃
-  #    `iw dev <if> survey dump` 这一路（真机 `iw help` 里没有 stats，也没有
-  #    ap_settings；survey 挂在 dev 下，`iw phy X survey dump` 只会吐 usage）。
-  #    形状照抄真机，in-use 频点与 /tmp/ubus-iwinfo-{0,1}.json 的 frequency 对齐
-  #    （2427 / 5240），busy/active 也按真机比例给：2.4G 44%、5G 3.7%，
-  #    stage3 的断言就押这两个数。
+  # —— iw：真机 /usr/sbin/iw（iw 6.9，实测在位）。10 的带宽判据只吃 `iw dev <if> survey dump`
+  #    这一路（真机 iw help 里没有 stats，也没有 ap_settings；survey 挂在 dev 下）。形状照抄真机，
+  #    in-use 频点与 ubus iwinfo 夹具的 frequency 对齐（2427 / 5240），busy/active 按真机比例给
+  #    （2.4G 44%、5G 3.7%），stage3 的断言就押这两个数。
   iw)
     case $* in
       *phy1*)
@@ -1006,27 +954,21 @@ case $me in
 esac
 exit 0
 SHIM
-  # nc / uhttpd / px5g 三个是真机上真实存在的名字，必须链出来，各让一条判据能被跑到：
-  #   nc     —— f602_dev_http 的客户端（真机 /usr/bin/nc），桩里那条分支决定状态码；
-  #   uhttpd —— 真机 /usr/sbin/uhttpd。10 里「LuCI 主题」note 与「默认主题在位」两条
-  #            都被 have uhttpd 门挡住，不链就等于这两条从没在自测里跑过；
-  #   px5g   —— 真机 /usr/sbin/px5g（px5g-standalone），「证书生成器 px5g 就位」判它。
-  # 桩里没有这三个的分支（除 nc），落到 *) exit 0：只当「存在且能被 command -v 找到」，
-  # 不假装干活。mtdinfo/apk 继续故意不链（链的是降级路径，见下面那条注释）。
+  # nc / uhttpd / px5g 是真机上真实存在的名字，必须链出来，各让一条判据能被跑到：nc 是
+  # f602_dev_http 的客户端（桩里那条分支决定状态码）；uhttpd 不链的话「LuCI 主题」两条判据
+  # 都被 have uhttpd 门挡住、从没在自测里跑过；px5g 由「证书生成器就位」判。桩里没有这三个的
+  # 分支（除 nc）就落到 *) exit 0：只当「存在且能被 command -v 找到」，不假装干活。
   for n in fw_printenv fw_setenv fw_printsys fw_setsys ubinfo opkg ubus uci nft \
            iwinfo iw wifi pidof mtd dmesg logread reboot poweroff halt shutdown firstboot \
            sysupgrade fw_loadenv nc uhttpd px5g; do
     ln -sf fur602-shim "$FR/usr/sbin/$n"
   done
-  # 桩里备着 mtdinfo/apk 两个分支但故意不链，好让 10 里「have mtdinfo || note」与
-  # 「pkgmgr 认 opkg」两条降级路径真的被走到。上一版写的「真机上就没有」是记反了：
-  # 2026-12-06 真机 `opkg search /usr/sbin/mtdinfo` 查到 mtdinfo 属 nand-utils
-  # 2.2.1-r1（nanddump 同包），`mtdinfo /dev/mtd2` 能正常出键值表；apk 才是真没有
-  # （25.x 的包管理器，本镜像是 opkg）。10 因此从不把 mtdinfo 当依赖。
+  # 桩里备着 mtdinfo/apk 两个分支但故意不链，好让 10 的「have mtdinfo || note」与「pkgmgr 认
+  # opkg」两条降级路径真被走到。别记成「真机上就没有」：真机查到 mtdinfo 属 nand-utils 2.2.1-r1
+  # 且能正常出键值表，apk 才是真没有（那是 25.x 的包管理器）。10 因此从不把 mtdinfo 当依赖。
   ln -sf ../usr/sbin/fur602-shim "$FR/bin/dmesg" 2>/dev/null || true
-  # 真机上 nc 落在 /usr/bin。上面 busybox applet 那一批可能已经把 /bin/nc 链成了
-  # 真 busybox（本机 busybox 十有八九编了 nc），那样自探就会打到 busybox 自己的 nc 上、
-  # 连不上 127.0.0.1:80 而变 000。所以这两条必须排在自动软链之后，把它们覆盖成桩。
+  # nc 必须排在 busybox applet 自动软链之后：编译机的 busybox 十有八九编了 nc，会把 /bin/nc
+  # 链成真 busybox，自探就打到它身上、连不上 127.0.0.1:80 而变 000。所以这两条要覆盖它。
   ln -sf ../usr/sbin/fur602-shim "$FR/bin/nc"     2>/dev/null || true
   # iw 也必须排在自动软链之后：万一编译机的 busybox 编了 iw，/bin 在 PATH 里比
   # /usr/sbin 靠前，那条真 busybox 会把桩挡掉（survey 拿回来是空的，判据静默降级）。
@@ -1053,10 +995,9 @@ EOF
 AirE-2AA4
 EOF
   fr_board_json default   # 布局切的时候会重刷这份（见 fakeroot_set_layout）
-  # 真机 24.10 的 netifd 把 AP 放在 radio.interfaces[]（数组，每项带 section/ifname/config），
-  # 老版本才放 radio.devices{}。夹具按真机形状重做，config 里连 path/band/htmode/country
-  # 都照抄（radio1 的 path 自带 +1 后缀，这是真机形态）；devices 那一支的回归改由
-  # stage2 的纯函数单测覆盖（两种形状都要吃，见那里）。
+  # 真机 24.10 的 netifd 把 AP 放在 radio.interfaces[]（每项带 section/ifname/config），老版本才放
+  #  devices{}。夹具按真机形状重做，config 里连 path/band/htmode/country 都照抄；devices 那一支的
+  #  回归由 stage2 的纯函数单测覆盖（两种形状都要吃）。
   fx /tmp/ubus-wireless.json <<'EOF'
 {"radio0":{"up":true,"pending":false,"autostart":true,"disabled":false,
   "config":{"path":"platform/soc/18000000.wifi","band":"2g","channel":"auto","htmode":"HE40","country":"CN"},
@@ -1070,7 +1011,7 @@ EOF
     "vlans":[],"stations":[]}]}}
 EOF
   # ubus call dhcp leases：真机上外面还套一层 dnsmasq.leases。10 拿 keys|length 数租约，
-  # 上一版返回 {} 时它打「（拿不到）」，现在给它一条真值（一条租约 → 1）。
+  # 这里给一条真值（一条租约 → 1），别让它只走「拿不到」那一支。
   fx /tmp/ubus-dhcp.json <<'EOF'
 {"dnsmasq.leases":{"leases":[{"expiry":"2147483647","mac":"4c:ed:fb:6e:5c:f5","ip":"192.168.1.161","hostname":"st"}]}}
 EOF
@@ -1080,28 +1021,25 @@ EOF
   fx /tmp/ubus-wan.json <<'EOF'
 {"up":true,"pending":false,"ipv4-address":[{"address":"10.0.0.55","mask":24}]}
 EOF
-  # 信道/BSSID 取真机实测那组：2G ch4 = 2427MHz、5G ch48 = 5240MHz，
-  # BSSID 就是 Factory 里 0x24/0x2a 之后两个（a5/a6）。上一版是 ch6/ch149，
-  # 频点照样落在两个窗口里、判据一样 PASS，但和真机取证包对不上，排查时容易多绕一步。
+  # 信道/BSSID 取真机实测那组：2G ch4 = 2427MHz、5G ch48 = 5240MHz，BSSID 就是 Factory 里
+  # 0x24/0x2a 之后两个（a5/a6）：夹具与真机取证包对得上，排查时少走一步。
   fx /tmp/ubus-iwinfo-0.json <<'EOF'
 {"ssid":"AirE-2AA4-2G","bssid":"08:84:fb:0e:2a:a5","mode":"Master","channel":4,"frequency":2427,"htmode":"HE20","hwmode":"11ax","signal":-27,"mac":"08:84:fb:0e:2a:a5"}
 EOF
   fx /tmp/ubus-iwinfo-1.json <<'EOF'
 {"ssid":"AirE-2AA4-5G","bssid":"08:84:fb:0e:2a:a6","mode":"Master","channel":48,"frequency":5240,"htmode":"HE160","hwmode":"11ax","signal":-40,"mac":"08:84:fb:0e:2a:a6"}
 EOF
-  # LuCI 简中翻译（判据「中文语言包已落地」要能在 i18n 目录里认出 zh-cn）。
-  # 真机上这个文件由 luci-i18n-base-zh-cn 装成 /usr/lib/lua/luci/i18n/base.zh-cn.lmo
-  # （15.x 时代的 /usr/share/luci/i18n/luci-i18n-base-zh-cn.lmo 是旧路径旧命名），
-  # CI 的 RELEASE_CHECK_PACKAGES 点的就是它，夹具按真机路径给。
+  # LuCI 简中翻译：真机上由 luci-i18n-base-zh-cn 装成 /usr/lib/lua/luci/i18n/base.zh-cn.lmo
+  # （15.x 时代的 /usr/share/luci/i18n/luci-i18n-base-zh-cn.lmo 是旧路径旧命名），CI 的
+  # RELEASE_CHECK_PACKAGES 点的就是它，夹具按真机路径给。
   fx /usr/lib/lua/luci/i18n/base.zh-cn.lmo <<'LMO'
 LUCI1
 LMO
 }
 
 # 切布局：三处证据要一起变（env 标签 / DTB compatible / /proc/mtd），只改一处就是假设备自己不一致
-# fr_wired_macs <lan 侧 MAC> <wan MAC>：写五个有线口的 address。
-# lan 侧五口（eth0/lan1..lan3/br-lan）共用一颗 —— DSA 用户口继承 gmac0 的地址，
-# br-lan 再取成员里最小的那颗，真机与夹具都符合这个形状。
+# fr_wired_macs <lan 侧 MAC> <wan MAC>：写五个有线口的 address。lan 侧五口共用一颗 —— DSA 用户口
+# 继承 gmac0 的地址，br-lan 再取成员里最小的那颗，真机与夹具都符合这个形状。
 fr_wired_macs() {
   local lan=$1 wan=$2 i
   for i in eth0 lan1 lan2 lan3 br-lan; do
@@ -1118,10 +1056,10 @@ F602_ST_MAC_NODES='soc/ethernet@15100000/mac@0 soc/ethernet@15100000/mdio-bus/sw
 #   on      = 有 cell + 出厂 MAC + dmesg 干净      → DTS 修复后应有形态（默认夹具）
 #   off     = 无 cell + 随机 MAC + dmesg 有噪音     → r0-84a5225 及更早的真实现状
 #   stale   = 有 cell + 随机 MAC + dmesg 有噪音     → 刷错镜像 / DTS 改了没生效
-#   portmac = 有 cell + 锚点口出厂 MAC + 用户口各派一颗单播地址 + dmesg 干净
-#             → 补 cell 之后 mt7531 换派法的那一种，10 必须仍判 PASS（只在 note 里留形状）
-# 前两种是真机与修复版的两极，第三种验「判据不被 DTB 里的 cell 骗到」，第四种验「判据
-# 也不把 DSA 的实现细节当成合同」（详见 10 那段口径说明）。
+#   portmac = 有 cell + 锚点口出厂 MAC + 用户口各派一颗单播地址 + dmesg 干净 → mt7531 换派法的一种，
+#             10 必须仍判 PASS（只在 note 里留形状）
+# 前两种是真机与修复版的两极，第三种验「判据不被 DTB 里的 cell 骗到」，第四种验「判据也不把 DSA
+# 的实现细节当合同」（口径见 10 那段说明）。
 fakeroot_mac_cells() {
   local mode=${1:-on} n
   for n in $F602_ST_MAC_NODES; do
@@ -1196,11 +1134,10 @@ _f602_bb_applet() {   # _f602_bb_applet <BUSYBOX_DEFAULT_ 之后的符号名> ->
   esac
 }
 
-# 固件里真有的命令名（不与本机 busybox 求交，所以里面会有本机没编的那几个）。
-# 基线是 busybox-applets.txt 快照；种子里若重新出现 CONFIG_BUSYBOX_DEFAULT_xxx 开关，
-# 以种子为准（先叠 =y，再删 is not set）。为什么不直接读种子：2026-12-07 那次精简把
-# configs/mt7981-6.6.config 里 316 条 BUSYBOX_DEFAULT_* 赋值全删了（它们逐条等于上游
-# package/utils/busybox/config 的默认值，不是本仓库的意图），清单得另找地方钉住。
+# 固件里真有的命令名（不与本机 busybox 求交，所以里面会有本机没编的那几个）。基线是
+# busybox-applets.txt 快照；种子里若重新出现 CONFIG_BUSYBOX_DEFAULT_xxx 开关就以种子为准
+# （先叠 =y 再删 is not set）。清单另找地方钉住，是因为 configs 精简时把那几百条
+# BUSYBOX_DEFAULT_* 赋值删了（它们逐条等于上游默认值，不是本仓库的意图）。
 f602_busybox_firmware_cmds() {
   local cfg="$ROOT_REPO/configs/mt7981-6.6.config" fix="$HERE/busybox-applets.txt" sym
   local on="$WORK/bb.on" off="$WORK/bb.off"
@@ -1236,12 +1173,10 @@ f602_busybox_applets() {   # f602_busybox_applets <busybox 路径> -> 假根里�
   done
 }
 
-# 固件里有、但这台编译机的 busybox 没编的 applet（逐个 busybox <名字> 验过：applet not
-# found）。假根里给它们一个「只往 stderr 报一句、退出 0」的桩：既不会因为编译机的差异把
-# 设备上存在的命令误判成「命令不存在」，也不会假装干活（真跑出结果的命令一律不给桩）。
-# sh / bash / [ / [[ / test 不给桩：它们是判据本身要用的，缺了就该响亮地失败。
-# 本机口径下这份名单是 flock fsync nice ntpd pgrep resize lock（少一个都会露在下面的
-# 「编译机 busybox 少编、假根用桩补的命令」那条 INFO 里）。
+# 固件里有、但这台编译机的 busybox 没编的 applet（逐个验过：applet not found）。假根里给它们
+# 一个「只往 stderr 报一句、退出 0」的桩：既不因为编译机差异把设备上存在的命令误判成不存在，
+# 也不假装干活。sh / bash / [ / [[ / test 不给桩：它们是判据本身要用的，缺了就该响亮地失败。
+# 本机口径下这份名单是 flock fsync nice ntpd pgrep resize lock（少一个都会露在下面的 INFO 里）。
 f602_busybox_stub_applets() {
   local list applet
   list=$("$1" --list 2>/dev/null | LC_ALL=C sort -u)
@@ -1254,8 +1189,7 @@ f602_busybox_stub_applets() {
 
 # 假根里的 DT 分区节点：路径照抄内核侧的真路径
 #   /sys/firmware/devicetree/base/soc/spi@1100a000/flash@0/partitions/partition@<偏移>/label
-# （spi0 的地址来自 files-6.6/.../mt7981.dtsi 的 spi0: spi@1100a000；分区偏移来自
-#   target/linux/mediatek/dts/mt7981b-honor-fur-602{,-expand}.dts）
+# （spi0 地址来自 mt7981.dtsi 的 spi0: spi@1100a000，分区偏移来自两份 fur-602 DTS）
 DT_DPT='soc/spi@1100a000/flash@0/partitions'
 fakeroot_set_partitions() {   # fakeroot_set_partitions <分区名> <十六进制偏移> [...]
   local n h
@@ -1317,11 +1251,9 @@ STUB
 }
 
 # f602_frag_cmds <片段目录> <假根目录>  ->  每行「片段文件<TAB>设备上不存在的东西」
-# 这是为了自曝「设备上根本没有这个命令」那一类坑：od / hostname / mtdinfo / ss 都不在
-# busybox-applets.txt 那份固件命令清单里（BUSYBOX_DEFAULT_OD 等在上一轮 .config 里就是
-# is not set），片段跑起来只会静默拿到空值，判据就飘了。
-# 做法：按 ash 的命令分隔符切句（引号内的不算），取每句第一个词，
-# 再拿假根里的 PATH 目录验一遍存在性。
+# 自曝「设备上根本没有这个命令」那一类坑：od / hostname / mtdinfo / ss 都不在固件命令清单里，
+# 片段跑起来只会静默拿到空值，判据就飘了。做法：按 ash 的命令分隔符切句（引号内不算），取每句
+# 第一个词，再拿假根里的 PATH 目录验一遍存在性。
 f602_frag_cmds() {
   python3 - "$1" "$2" <<'PY'
 import os, re, sys
@@ -1425,9 +1357,8 @@ stage3() {
   fakeroot_build || { _f602_bad '假设备根搭建' 'fakeroot_build 返回非 0'; return 0; }
   if [ ! -x "$FR/bin/busybox" ]; then _f602_bad '假设备根里有可执行 busybox' '没拷进去'; return 0; fi
   _f602_ok '假设备根搭建' "$FR（busybox + Factory/MTD/ubus/uci/env 夹具）"
-  # 固件命令清单本身也要钉一下：busybox-applets.txt 被清空或读不到时，假根里几乎什么
-  # 都没有，「片段调了设备上不存在的东西」会一次性报出几百条 FAIL（把种子里那 316 条
-  # BUSYBOX_DEFAULT_* 删掉的那一版就是这个形状）。反过来，快照里混进没编进镜像的名字，
+  # 固件命令清单本身也要钉一下：busybox-applets.txt 被清空或读不到时假根里几乎什么都没有，
+  # 「片段调了设备上不存在的东西」会一次性报出几百条 FAIL；反过来，快照里混进没编进镜像的名字，
   # 那类坑又会静默溜过去。
   f602_busybox_firmware_cmds > "$WORK/bb.fw"
   expect_eq '固件命令快照规模合理（快照空了 = 假根里啥都没有，几百条 FAIL 糊一脸）' \
@@ -1443,9 +1374,8 @@ stage3() {
   no '编译机 busybox 少编、假根用桩补的命令' "$(f602_busybox_stub_applets "$(command -v busybox)" | tr '\n' ' ')"
   no '假根的 /dev/null' "$_F602_DEVNULL"
   t '假根里 2>/dev/null 不报错' chroot "$FR" /bin/sh -c 'echo hi > /dev/null'
-  # 夹具自检（上一版的教训）：判据「读不到就 SKIP」的分支和「夹具根本没造出来」
-  # 长得一模一样 —— DT 那几处文件写失败时，两条判据一起静默变 SKIP，1070 条断言
-  # 全绿，谁都不会发现。所以在跑 10 之前先按文件系统口径把它们钉死。
+  # 夹具自检：判据「读不到就 SKIP」的分支和「夹具根本没造出来」长得一模一样——DT 那几处
+  # 文件写失败时两条判据一起静默变 SKIP，上千条断言全绿，谁都不会发现。
   t '夹具：memory@40000000/reg 落盘且是 16 字节' \
     test "$(wc -c < "$DTBASE/memory@40000000/reg" 2>/dev/null)" = 16
   t '夹具：两个 mac-address nvmem cell 都落盘' \
@@ -1473,22 +1403,19 @@ stage3() {
   run+=(F602_STUB_FR="$FR")
   local -a script_env=(FUR602_TSV="$WORK/out/checks.tsv")
 
-  # 10 里有两条「设备本机自探 http://127.0.0.1」的判据（CGI + 静态资源），走的是
-  # BusyBox nc 手工喂一行请求行 —— 假根里没 uhttpd 在听，就临时用 python 起一个最简
-  # HTTP 服务顶上（只绑 127.0.0.1，跑完 trap 里杀掉）。chroot 不切网络命名空间，
-  # 所以假根里的 nc 打的就是宿主上这个服务，状态码解析、正文长度、403 识别全都真跑。
-  # 静态那条要能拿到 200，得让服务目录下真有同名文件（见下面 www/ 那几行）。
-  # 80 已被占用 / 没有 python3 或 curl 时不硬来：那条判据本次记 INFO，只在真机上验。
+  # 10 里有两条「设备本机自探 http://127.0.0.1」的判据（CGI + 静态资源），走的是 BusyBox nc 手工
+  # 喂一行请求行。假根里没 uhttpd 在听，就临时用 python 起一个最简 HTTP 服务顶上（只绑 127.0.0.1，
+  # trap 里杀掉）：chroot 不切网络命名空间，假根里的 nc 打的就是宿主上这个服务，状态码解析、正文
+  # 长度、403 识别全都真跑。80 被占用 / 没有 python3 时不硬来：那条判据本次记 INFO，只在真机上验。
   F602_WEB=0
-  # awk 探测的退出码别再加 !：它「没有监听者」时 exit 0（= 条件成立），
-  # 写成 `! awk` 就变成「只有 80 被占才起服务」，整段永远进不去（第一版就是这么哑掉的）。
+  # awk 探测的退出码别再加 !：它「没有监听者」时 exit 0（= 条件成立），写成 `! awk`
+  # 就变成「只有 80 被占才起服务」，整段永远进不去。
   if command -v python3 >/dev/null && command -v curl >/dev/null &&
      awk '$2 ~ /:0050$/ && $4 == "0A" { f = 1 } END { if (f) exit 1; exit 0 }' \
          /proc/net/tcp /proc/net/tcp6; then
-    # 对象名要按「设备实际请求的那条路径」造，而不是按浏览器习惯：
-    # 10 的自探发的是 GET /cgi-bin/luci（不带斜杠）。若 www/cgi-bin/luci 是个目录，
-    # http.server 会答 301（跳去带斜杠的形式），判据白名单里没有 301 → 假根里必 FAIL。
-    # 真机上这个路径是 ucode CGI 挂点，直接答 403+登录头，不会走 301 这条路。
+    # 对象名要按「设备实际请求的那条路径」造：10 发的是 GET /cgi-bin/luci（不带斜杠）。若
+    # www/cgi-bin/luci 是目录，http.server 会答 301，判据白名单里没有 301 → 假根里必 FAIL。
+    # 真机上这个路径是 ucode CGI 挂点，直接答 403 + 登录头，不会走 301。
     mkdir -p "$WORK/www/cgi-bin" "$WORK/www/luci-static/resources"
     # 内容随便：这条判据只看状态码与正文长度。python 的 http.server 自己会加头，
     # 这里别再写一行假的 "HTTP/1.0 200 OK"（会被当成正文吐回去，长度算进 body 里）。
@@ -1554,9 +1481,8 @@ stage3() {
     _f602_bad '夹具：10 判据通过 中文语言包已落地' '这条压根没跑（LuCI 中文与时区 分组被 --only 拦了？）'
   fi
   # ---- 带宽判据（2.4G 共存降级）在假设备上的三种形态 ----
-  # 夹具喂的正是真机上最常见的那一套：config HE40 / iwinfo HE20 + logread 里那句
-  # overlapping BSSes → INFO，详情里要带 survey 算出来的 busy=44%；5G 同宽 → PASS。
-  # 这条判据永远不判 FAIL（环境问题不进门禁），单独再兜一遍。
+  # 夹具喂的就是真机上最常见的那一套：config HE40 / iwinfo HE20 + logread 里那句 overlapping
+  # BSSes → INFO 且详情带 busy=44%；5G 同宽 → PASS。这条判据永远不判 FAIL，单独再兜一遍。
   if command -v jq >/dev/null 2>&1; then
     for wv in 'INFO|AP phy0-ap0 实际带宽 vs 期望|44' 'PASS|AP phy1-ap0 实际带宽 vs 期望|同宽'; do
       _lvl=${wv%%|*}; _rest=${wv#*|}; _k=${_rest%%|*}; _pat=${_rest#*|}
@@ -1659,9 +1585,8 @@ stage3() {
   fi
   rm -f "$FR/etc/uci-defaults/99_device_hostname"
   # -------------------------------- 反向夹具：MAC 来源判据的另外两条分支 ---
-  # A) 老镜像形态（DTS 没有 mac-address cell）→ 必须 SKIP。
-  #    锁死「f602_dt_mac_cells 什么都没读到」这条分支：判据要是把「读不到」当通过，
-  #    现网那批镜像就会全员绿，而 MAC 其实还在漂。
+  # A) 老镜像形态（DTS 没有 mac-address cell）→ 必须 SKIP。锁死「f602_dt_mac_cells 什么都没读到」
+  #    这条分支：判据要是把「读不到」当通过，现网那批镜像就会全员绿，而 MAC 其实还在漂。
   fakeroot_mac_cells off
   FUR602_TSV="$WORK/out/10-nomac.tsv" F602_STUB_FR="$FR" PATH="$WORK/bin:$PATH" \
     FUR602_OUT="$FUR602_OUT" FUR602_STATE="$FUR602_STATE" FUR602_HOST="$FUR602_HOST" \
@@ -1831,9 +1756,8 @@ stage4() {
   hits=$(grep -n 'strtonum\|gensub\|system("mktime' "${DEV[@]}" | grep -v ':[0-9]*:[[:space:]]*#' || true)
   expect_eq '没用 gawk 专属函数' '' "$hits"
   # ③b 设备端片段里用到的命令必须真在镜像里（阶段 3 的片段级检查更严，这条兜住没跑到的分支）。
-  # 匹配前先剥掉行尾注释：20 的 dt_mac_cells 条目末尾写着「把 -t 当成了 timeout 参数」，
-  # 上一版整行匹配于是把它当成一次真调用，报了一条假 FAIL。整行注释仍然交给后面那道
-  # grep -v 处理（格式 file:行号:正文，与 grep -n 的输出保持一致，两条过滤都不必改）。
+  # 匹配前先剥掉行尾注释：20 的条目末尾写着「把 -t 当成了 timeout 参数」，整行匹配会把它当成一次
+  # 真调用、报一条假 FAIL。整行注释仍交给后面那道 grep -v（格式与 grep -n 一致，两条过滤都不必改）。
   hits=$(awk '{ c = $0; sub(/[ \t]#.*$/, "", c)
                if (c ~ /(^|[;&|(|]|[$][(]|[ \t])(od|usleep|blockdev|xxd|realpath|timeout)[ \t=]/)
                  printf "%s:%s:%s\n", FILENAME, FNR, $0 }' "${DEV[@]}" |
@@ -1849,26 +1773,22 @@ stage4() {
   # ⑥ README 与本目录的交叉引用不能漂
   t 'tests/fur602/README.md 存在' test -s "$HERE/README.md"
   t '顶层 README 指到了 tests/fur602' grep -q 'tests/fur602' "$ROOT_REPO/README.md"
-  # 只查两份 README：脚本注释里允许出现老固件的口名（00-access.sh 那条是在解释
-  # 「刷之前为什么能用 OUI 08:84:fb 在邻居表里认设备」，那是历史形态不是当前口名）。
-  # 早先这行连 *.sh 一起扫，规则文本自己就带着这个模式，结果永远绿不了。
+  # 只查两份 README：脚本注释里允许出现老固件的口名（那是历史形态不是当前口名），
+  # 连 *.sh 一起扫的话，规则文本自己就带着这个模式，永远绿不了。
   t '两份 README 不提老固件的 VLAN 子接口（24.10 是 DSA，口名 lan1/lan2/lan3/wan）' \
     bash -c '! grep -Il "eth0\.[12]" "$1" "$2" >/dev/null' _ "$HERE/README.md" "$ROOT_REPO/README.md"
-  # ⑦ checks.tsv 必须「一行一条判据」：详情里带换行会把记录劈成两行，第二行没有
-  #    STATUS，按列统计的汇总就漏计了（f602_wireless_aps 的两行夹具就是这么劈的）。
-  #    lib.sh 的 _f602_rec 落盘前压平，这里钉住它真的生效；[0-9] 手写四遍是因为
-  #    mawk 不支持 {4} 区间。
+  # ⑦ checks.tsv 必须「一行一条判据」：详情里带换行会把记录劈成两行，第二行没有 STATUS，按列
+  #    统计就漏计（f602_wireless_aps 的两行夹具就是这么劈的）。这里钉住压平真的生效；[0-9] 手写
+  #    四遍是因为 mawk 不支持 {4} 区间。
   hits=$(awk -F'\t' '$1 !~ /^[0-9][0-9][0-9][0-9]-/ || NF < 4 {n++} END {printf "%d", n+0}' \
             "$F602_TSV" 2>/dev/null || true)
   expect_eq 'checks.tsv 每条记录都是一行且带 STATUS' '0' "${hits:-0}"
   # ⑧ 50 的「资产记账」两个真实 bug 的回归桩，症状都是「明明下全了却报缺」：
-  #    a) jq 输出的末行不带换行，喂给 while-read 时 printf 少了尾换行 → 最后一个资产名
-  #       被静默丢掉（实测丢的是排在末位的 sha256sums）；
-  #    b) kinds 是一路「追加一个空格+名字」攒出来的，末位没有尾随空格，判缺却按 " 名字 "
-  #       去匹配 → 最后一个下载成功的资产永远被判成缺失（实测误报 sysupgrade-default）。
-  #    只钉 50 自己的文件，别处不扫：规则文本自己就带着这些模式，扫到自己就永远绿不了。
-  # 匹配串里的单引号一律写成 [']：既省掉一层引号体操（上一版就栽在这里——模式自己永远
-  # 匹配不到东西，怎么回归都是绿），也顺手让 $names 不被展开。
+  #    a) jq 输出的末行不带换行，喂给 while-read 时少了尾换行 → 最后一个资产名被静默丢掉；
+  #    b) kinds 是一路「追加一个空格+名字」攒出来的，末位没有尾随空格，判缺却按 " 名字 " 去匹配
+  #       → 最后一个下载成功的资产永远被判成缺失。
+  # 只钉 50 自己的文件，别处不扫：规则文本自己就带着这些模式，扫到自己就永远绿不了。
+  # 匹配串里的单引号一律写成 [']：省一层引号体操，也顺手让 $names 不被展开。
   hits=$(grep -nE "< <\\(printf [']%s[']" "$HERE"/50-fetch-firmware.sh || true)
   expect_eq '50 喂 while-read 的资产名带尾换行（少了它会静默丢掉最后一个资产）' '' "$hits"
   t '50 的 printf 确实写成 %s\n（正向钉住修复形态，防上一条因模式写错而空转）' \

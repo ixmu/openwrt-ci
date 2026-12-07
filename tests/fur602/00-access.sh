@@ -9,20 +9,14 @@
 #   ./00-access.sh --show         只打印状态文件里记着的地址/MAC 提示
 #   ./00-access.sh --down         撤掉本脚本加过的别名/主机路由
 #
-# 为什么需要这一步
-# ----------------
-# 编译机在 10.0.0.0/24（静态 10.0.0.7），固件的 lan 是 192.168.1.1/24，两者只是同一个
-# 二层广播域里的两个网段。刷完机后设备是普通路由器形态，dropbear 只在 lan 区收连接
-# （wan 区 input 默认 REJECT），所以要摸 lan 侧：加个同网段别名比改默认网关干净得多。
+# 为什么需要：编译机在 10.0.0.0/24、固件的 lan 是 192.168.1.1/24，两者只是同一个二层里的两个
+# 网段；dropbear 只在 lan 区收连接（wan 区 input 默认 REJECT），所以摸 lan 侧——加个同网段别名
+# 比改默认网关干净得多。
 #
-# 刷完新机后邻居表里的老办法会失效，这点要提前知道：
-#   * 刷之前设备跑的是 hanwckf 那套 5.4 固件，交换机走 eth0.1/eth0.2 VLAN，eth0 上的是
-#     出厂 LAN MAC（08:84:fb:…），所以能拿 OUI 08:84:fb 在邻居表里认它；
-#   * 刷成 24.10 之后走 mt7531 DSA，lan1/lan2/lan3/wan 才是逻辑口，br-lan 的 MAC 由内核
-#     现摇（u-boot 环境里 ethaddr=2a:36:af:60:48:a9，本地管理位是 1，内核拿不到出厂 MAC），
-#     OUI 一查就查不到了。
-#   → 所以本脚本以「ping 192.168.1.1 然后读它的 lladdr」为主，OUI 匹配为辅，并且会把每次
-#     学到的 MAC 记进 $FUR602_STATE/mac_hints，下次直接按这些 MAC 认设备。
+# 刷完机邻居表里的老办法会失效：24.10 走 mt7531 DSA，br-lan 的 MAC 由内核现摇（u-boot 里的
+# ethaddr 本身就是随机来的、本地管理位为 1），按出厂 OUI 08:84:fb 认不出来。所以本脚本以
+# 「ping 192.168.1.1 再读它的 lladdr」为主、OUI 匹配为辅，学到的 MAC 记进 $FUR602_STATE/mac_hints，
+# 下次直接按这些 MAC 认设备。
 #
 # 环境变量：FUR602_IFACE(eth0)、FUR602_LAN_ALIAS(192.168.1.2/24)、FUR602_LAN_IP(192.168.1.1)、
 #           FUR602_OUI(08:84:fb，逗号分隔可写多个，置空表示不按 OUI 认)
@@ -44,7 +38,7 @@ for a in "$@"; do
     --sweep)    DO_SWEEP=1 ;;
     --show)     DO_SHOW=1 ;;
     --down)     DO_DOWN=1 ;;
-    -h|--help)  sed -n '2,34p' "$0"; exit 0 ;;
+    -h|--help)  sed -n '2,23p' "$0"; exit 0 ;;
     *) echo "未知参数：$a（-h 看用法）" >&2; exit 2 ;;
   esac
 done

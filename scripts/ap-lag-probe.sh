@@ -4,12 +4,9 @@
 #   设备上直接跑：wget -qO- https://raw.githubusercontent.com/ixmu/openwrt-ci/main/scripts/ap-lag-probe.sh | sh
 #   或者：sh /tmp/ap-lag-probe.sh [采样秒数，默认 10]
 #
-# 为什么需要它：镜像里那两条能解释卡顿的根因（本机野 DHCP、双 VLAN 软桥每帧两次进
-# CPU）都已经在构建期改掉，而空闲时刻在设备上看一切正常（CPU 100% idle、ping 网关
-# 0% 丢包 0.3ms）。要判断下一次卡的时候到底发生了什么，只有在「卡的那一刻」按物理口
-# 拆一次计数：广播/组播增量能区分「两条上行成环导致的风暴」和「单播正常转发」，
-# PPE 的 cpu_reason 能区分「硬件转发把帧扔回 CPU」和「驱动根本没收到」，无线侧的
-# deauth 计数能区分「客户端自己走」和「AP 踢的」。输出直接贴回来即可。
+# 卡顿的两条根因（本机野 DHCP、双 VLAN 软桥）已在构建期改掉，空闲时看设备一切正常。
+# 要判断卡的那一刻发生了什么，只能按物理口拆一次计数：广播/组播增量区分风暴与正常转发，
+# PPE 的 cpu_reason 区分硬件扔帧与驱动没收到，deauth 计数区分客户端自己走与 AP 踢。
 #
 # 依赖：busybox ash + swconfig + cat，没网也能跑；缺哪个工具就跳过对应小节。
 
@@ -95,8 +92,7 @@ echo "-- cpu_reason（帧被扔回 CPU 的原因，前 16 行）:"
 r=$(head -16 /sys/kernel/debug/hnat/cpu_reason 2>/dev/null)
 if [ -n "$r" ]; then printf '%s\n' "$r" | sed 's/^/   /'
 else echo "   （空 = 没有帧被硬件扔回 CPU，转发侧没问题）"; fi
-# hnat_entry 里那几行是表头，真正一条表项都带 index=；BIND = 硬件在替 CPU 转发，
-# UNBIND = 登记了但没生效。纯 AP 上两个都应该接近 0。
+# BIND = 硬件在替 CPU 转发，UNBIND = 登记了但没生效；纯 AP 上两个都应接近 0
 ae=/sys/kernel/debug/hnat/all_entry
 echo "-- PPE 表项: BIND=$(grep -c 'state=BIND' $ae 2>/dev/null) UNBIND=$(grep -c 'state=UNBIND' $ae 2>/dev/null)（纯 AP 上应接近 0；有 BIND 就是硬件在替你转发）"
 

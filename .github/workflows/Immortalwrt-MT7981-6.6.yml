@@ -16,8 +16,7 @@ on:
       - .github/workflows/Immortalwrt-MT7981-6.6.yml
       - configs/mt7981-6.6.config
       - scripts/immortalwrt.sh
-      # scripts/prune-release-assets.sh 故意不列在这里：它只影响发版最后一步的清理，
-      # 不影响镜像内容，改了它不值得重新编译；下次构建（不论什么理由触发）自然会用到最新版
+      # prune-release-assets.sh 故意不列：只影响发版最后一步的清理，不影响镜像内容
   schedule:
     - cron: 0 19 * * *
 
@@ -31,15 +30,8 @@ permissions:
   contents: write
 
 env:
-  # 2026-12-06：源码从 ixmu/immortalwrt-24.10（独立仓库，靠一条 workflow 每天 merge 上游）
-  # 整体并入 ixmu/immortalwrt 的 openwrt-24.10 分支——那仓库本身就是 immortalwrt/immortalwrt
-  # 的 fork，追上游改点页面上的 "Sync fork"，sync-upstream.yml 已随之删除。
-  # 两处连带影响：① SOURCE_REPO 取自 REPO_URL 最后一段，于是变成 immortalwrt，artifact zip
-  #   的名字前缀跟着变（bin 目录默认不上传，实际受影响的只有 *-firmware-* 那一份）；
-  # ② 工具链缓存 mixkey 同时含 SOURCE_REPO 与 REPO_BRANCH，两个都变了，迁移后的第一次
-  #   构建会冷启动重编工具链。
-  # 镜像文件名不受影响：前缀来自 CONFIG_VERSION_DIST + VERSION_NUMBER，照旧是
-  # immortalwrt-24.10-snapshot-mediatek-filogic-…，刷机路径与文档里的名字都不用改。
+  # 源码 = ixmu/immortalwrt 的 openwrt-24.10 分支（它是 immortalwrt/immortalwrt 的 fork，
+  # 追上游用页面上的 "Sync fork"）。改这两行会换掉工具链缓存 mixkey，第一次构建冷启动。
   REPO_URL: https://github.com/ixmu/immortalwrt
   REPO_BRANCH: openwrt-24.10
   CONFIG_FILE: configs/mt7981-6.6.config
@@ -47,49 +39,31 @@ env:
   CACHE_TOOLCHAIN: true
   UPLOAD_BIN_DIR: false
   FIRMWARE_RELEASE: true
-  # Release tag 与工作流同名。曾用名 Immortalwrt-MT7981-5.4（起名的时候源码还在 5.4 内核，
-  # 内核升到 6.6 后一直没改）；改名后发版落到新 tag，旧 tag 的 Release 停在原地不再更新，
-  # 详见 README 的「历史沿革」。
+  # Release tag 与工作流同名（曾用名 Immortalwrt-MT7981-5.4，旧 tag 的 Release 停在原地不改）
   FIRMWARE_TAG: Immortalwrt-MT7981-6.6
   # 配置校验：make defconfig 后逐项核对 CONFIG_FILE 里请求的 =y/=m 是否真的编进了固件
   # strict=立即失败（默认）  warn=只在 Job Summary 里报告  off=跳过
   CONFIG_CHECK: strict
-  # 固件包校验：make 之后再在镜像的 .manifest 里确认关键组件真的装进了固件。
-  # .config 里 =y 只能证明「被选中」，证明不了「装进了镜像」（被别的包 select 走、
-  # 只进了另一个 profile 的 rootfs、依赖拆成 =m 等都会让它悄悄消失）。
-  # 空格分隔，只列关键组件；松紧程度跟随 CONFIG_CHECK。本机型只编 expand（144M 大分区）
-  # 一个 profile，Release 里只有一份 .manifest；哪天把 default 布局加回 configs，这里仍是
-  # 「命中任意一份 .manifest 就算通过」，不必两套都装。
-  # = 后面可写版本下限，照抄 manifest 的 <PKG_VERSION>-<PKG_RELEASE>、不要加 r 前缀
-  # （sort -V 会把 7.6.7.3-r2 判成比 7.6.7.3-2 更新）；LuCI 包只认 PKG_VERSION。
-  # 本 fork（24.10 + 主线 mt76）目前没有需要锁下限的包，全部只要求「出现在清单里」：
+  # 固件包校验：make 之后在镜像的 .manifest 里确认关键组件真的装进了固件——.config 里 =y
+  # 只证明「被选中」，被别的包 select 走、只进另一个 profile 的 rootfs、拆成 =m 都会让它
+  # 悄悄消失。空格分隔，松紧跟随 CONFIG_CHECK；本机型只编 expand 一个 profile，Release 里
+  # 只有一份 manifest（把 default 布局加回来时也是「命中任意一份即通过」）。
+  # 每项都要写明掉了会怎样；版本下限的写法见下面 Verify Firmware Packages 步骤：
   #   kmod-mt7915e / mt7981-wo-firmware / wpad-openssl
-  #                           无线三件套，缺一样设备就直接没 Wi-Fi。24.10 这一支走主线
-  #                           mt76，hanwckf 那套闭源 mtk-wappd / mtk-bndstrg / mtwifi-cfg /
-  #                           wifi-dats 在本 fork 里根本不存在（git ls-files 查无此包），
-  #                           老名单连同 7.6.7.3-2 / 1-7 那些版本下限一起作废。
-  #                           EEPROM 由 DTS 的 nvmem cell 从 Factory 分区读，不需要 wapp。
+  #                           无线三件套，缺一样设备就直接没 Wi-Fi。走主线 mt76，EEPROM 由
+  #                           DTS 的 nvmem cell 从 Factory 分区读，不需要 hanwckf 那套闭源包。
   #   uboot-envtools / ubi-utils / nand-utils / kmod-mtd-rw / fitblk
-  #                           NAND + bl-mt798x 布局的运维底子：切布局要写 mtd_layout_label
-  #                           （uboot-envtools，参数见 package/boot/uboot-envtools/files/
-  #                           mediatek_filogic）、扩容要 resize（ubi-utils）、failsafe 下读
-  #                           写 env 要 mtd 可写（nand-utils / kmod-mtd-rw）、itb 找 UBI 卷
-  #                           靠 fitblk。这几样掉了就只剩「能开机但没法折腾」。
-  #   firewall4 / nftables-json
+  #                           NAND + bl-mt798x 布局的运维底子：切布局要写 mtd_layout_label、
+  #                           扩容要 resize、failsafe 下读写 env 要 mtd 可写、itb 找 UBI 卷靠 fitblk。
+  #   firewall4 / nftables-json                          防火墙与规则下发
   #   openconnect / vpnc-scripts / kmod-wireguard / wireguard-tools /
   #   luci-proto-openconnect / luci-proto-wireguard
-  #                           VPN：openconnect 的 TLS 后端取 GnuTLS，vpnc-scripts 是它拿
-  #                           路由的脚本；kmod-wireguard 在 fork 的
-  #                           package/kernel/linux/modules/netsupport.mk 里定义、无内核版本
-  #                           门槛，点名它是防着以后换内核 / 裁配置时静默掉出去。
-  #                           （luci-app-wireguard 与它的 -zh-cn 本配置没选，故不入名单）
+  #                           VPN。点名 kmod-wireguard 是防着以后换内核/裁配置时静默掉出去。
   #   px5g-standalone        uhttpd 自签证书，掉了首次开 HTTPS 会失败
   #   default-settings-chn / zoneinfo-asia / luci-i18n-base-zh-cn
-  #                           中文支持：默认设置 + 时区数据 + LuCI 核心页翻译包。zoneinfo
-  #                           平时是 mediatek 目标 DEFAULT_PACKAGES 顺手带的、翻译包只要
-  #                           CONFIG_LUCI_LANG_zh_Hans 掉回去就整批消失、界面变回英文，
-  #                           两种情况编译都不报错，所以必须在清单里点名（各应用的 -zh-cn
-  #                           由 configs 里的 defconfig 校验兜底）。
+  #                           中文支持。zoneinfo 平时靠目标 DEFAULT_PACKAGES 顺手带、翻译包
+  #                           只要 CONFIG_LUCI_LANG_zh_Hans 掉回去就整批消失，两种情况编译都
+  #                           不报错，所以必须点名（各应用的 -zh-cn 由 configs 的校验兜底）。
   RELEASE_CHECK_PACKAGES: >-
     kmod-mt7915e mt7981-wo-firmware wpad-openssl
     uboot-envtools ubi-utils nand-utils kmod-mtd-rw fitblk
@@ -157,10 +131,8 @@ jobs:
         SOURCE_REPO="$(echo $REPO_URL | awk -F '/' '{print $(NF)}')"
         echo "SOURCE_REPO=$SOURCE_REPO" >> $GITHUB_ENV
 
-        # 同时兼容完整 dump（CONFIG_TARGET_BOARD="qualcommax"）与精简写法
-        # （CONFIG_TARGET_qualcommax=y + CONFIG_TARGET_qualcommax_ipq60xx=y）
-        # head -n1：完整 dump 出来的 config 里这两行可能自带重复（在文件头补注释时最容易撞上），
-        # 多行值写进 GITHUB_ENV 会被丢掉，工具链缓存 key 和产物名就会跟着变形
+        # 同时兼容完整 dump（CONFIG_TARGET_BOARD="qualcommax"）与精简写法（CONFIG_target_sub=y）。
+        # head -n1：完整 dump 里这两行可能自带重复，多行值写进 GITHUB_ENV 会被丢掉。
         DEVICE_TARGET=$(grep -oP '^CONFIG_TARGET_BOARD="\K[^"]+' "$CONFIG_FILE" | head -n1 || true)
         DEVICE_SUBTARGET=$(grep -oP '^CONFIG_TARGET_SUBTARGET="\K[^"]+' "$CONFIG_FILE" | head -n1 || true)
         if [ -z "$DEVICE_TARGET" ] || [ -z "$DEVICE_SUBTARGET" ]; then
@@ -211,10 +183,9 @@ jobs:
         [ -f "$GITHUB_WORKSPACE/$CONFIG_FILE" ] || { echo "::error title=配置缺失::找不到 $CONFIG_FILE"; exit 1; }
         [ -f .config ] || { echo "::error title=defconfig 未生成 .config::Load Custom Configuration 步骤可能没跑成功"; exit 1; }
 
-        # 只比较 =y/=m 两类开关项：改字符串值、关闭项（is not set）都忽略。
-        # 按“开关名”判断是否丢失，按“整行”判断是否改了值：
-        #   丢失 = 请求过、defconfig 后连 =y/=m 都没有       -> 上游改名/删包/依赖不满足，strict 下失败
-        #   改值 = 仍在固件里，只是 =y 与 =m 互换（被 select 强制内置或被依赖模块化）-> 只报告，不失败
+        # 只比 =y/=m 两类开关项（字符串值、is not set 都忽略）。按名判断是否丢失、按整行
+        # 判断是否改了值：丢失 = defconfig 后连 =y/=m 都没有（上游改名/删包/依赖不满足），
+        # strict 下失败；改值 = 只是 =y↔=m 互换（被 select 内置或被依赖模块化），只报告不失败。
         want=$(grep -oP '^CONFIG_[A-Za-z0-9_.+-]+=(y|m)$' "$GITHUB_WORKSPACE/$CONFIG_FILE" | LC_ALL=C sort -u)
         have=$(grep -oP '^CONFIG_[A-Za-z0-9_.+-]+=(y|m)$' .config | LC_ALL=C sort -u)
         want_names=$(printf '%s\n' "$want" | sed 's/=[ym]$//' | grep . | LC_ALL=C sort -u)
@@ -308,8 +279,7 @@ jobs:
         echo "VERSION_KERNEL=${VERSION_KERNEL:-unknown}" >> "$GITHUB_ENV"
         cp "$OPENWRT_PATH/.config" build.config
         mkdir -p packages
-        # 21.02/23.05 打包成 ipk，24.10+/25.x 打包成 apk（取决于 CONFIG_USE_APK）。
-        # 两种后缀都收，源码换分支时这里不用跟着改；真的没产物由下面的非空断言拦住。
+        # 21.02/23.05 出 ipk，24.10+ 出 apk：两种后缀都收，换分支不用跟着改。
         mv -f "$OPENWRT_PATH"/bin/packages/*/*/*.ipk packages/ 2>/dev/null || true
         mv -f "$OPENWRT_PATH"/bin/packages/*/*/*.apk packages/ 2>/dev/null || true
         [ -n "$(ls -A packages)" ] || { echo "::error title=缺少软件包::$PWD/packages 为空，bin/packages 下没有 ipk/apk"; exit 1; }
@@ -339,13 +309,9 @@ jobs:
           skip "CONFIG_CHECK=off，跳过固件包校验" "CONFIG_CHECK=off"
         fi
 
-        # 镜像清单：bin/targets/<target>/<subtarget> 下每个机型一份 .manifest，
-        # 行格式固定是 "<包名> - <版本>"，任意一份命中就算通过（多 profile 不必每份都装）。
-        # 格式拿两份官方样本核对过，换源码分支（ipk↔apk）也不用改解析：
-        #   24.10.2/targets/mediatek/filogic 的 .manifest 共 182 行，全是这种写法；
-        #   apk 时代的 25.12.6 同目录样本同样是 `包名 - 版本`（kernel 行形如
-        #   `kernel - 6.12.112~<hash>-r1`），不是设备上 /lib/apk/db/installed 那种空格字段。
-        # 所以 -F ' - ' 取到的 $1 确定是包名。
+        # .manifest 每个机型一份，行格式固定 "<包名> - <版本>"（ipk/apk 两代官方样本都核对过，
+        # 换源码分支不用改解析；apk 时代 kernel 行形如 `kernel - 6.12.112~<hash>-r1`，不是设备上
+        # /lib/apk/db/installed 那种空格字段）。任意一份命中就算通过。
         mapfile -t manifests < <(find . -maxdepth 1 -type f -name '*.manifest' | LC_ALL=C sort)
         if [ "${#manifests[@]}" -eq 0 ]; then
           echo "::error title=缺少软件包清单::$PWD 下没有 .manifest，无法校验固件内容"
@@ -353,9 +319,8 @@ jobs:
         fi
 
         set -f
-        # 名单条目有两种写法：`pkg` 只要求出现在清单里；`pkg=版本` 额外要求清单里的版本不低于它。
-        # 版本下限用来守住“修了 bug 的那个 PKG_RELEASE 真的进了镜像”：工具链缓存复用、
-        # feeds 没更新、产物被旧 ipk 覆盖都会让它静静回退，而发出来的 Release 看起来一模一样。
+        # 条目两种写法：`pkg` 只要求出现在清单里；`pkg=版本` 额外要求版本不低于它——用来
+        # 守住「修了 bug 的那个 PKG_RELEASE 真的进了镜像」（缓存复用/产物被旧包覆盖都会悄悄回退）。
         list=$(mktemp)
         want=$(mktemp)
         req=$(mktemp)
@@ -372,9 +337,8 @@ jobs:
         missing=$(comm -23 "$want" <(printf '%s\n' "$found" | awk -F ' - ' 'NF {print $1}' | LC_ALL=C sort -u))
         miss_count=$(printf '%s\n' "$missing" | grep -c . || true)
 
-        # 版本下限比较走 sort -V（7.6.7.3-1 < 7.6.7.3-2 < 7.10.0.0-1）；名单里写的
-        # 下限也必须是无 r 前缀的真实 ipk 版本，否则 sort -V 会把 rN 排到 -N 之后而误报。
-        # 同一个包出现在多份 manifest 里时，只要有一份达标就算通过。
+        # 版本下限走 sort -V（7.6.7.3-1 < 7.6.7.3-2 < 7.10.0.0-1）；下限必须写成无 r 前缀的
+        # 真实版本，否则 rN 会被排到 -N 之后而误报。同一包出现在多份 manifest 时，一份达标即过。
         badver=$(
           while IFS=$'\t' read -r name ver; do
             [ -n "$name" ] && [ -n "$ver" ] || continue
@@ -429,8 +393,7 @@ jobs:
 
     - name: Upload Firmware To Release(发布固件)
       if: steps.compile.outputs.status == 'success' && env.FIRMWARE_RELEASE == 'true'
-      # 这个 Action 持续发版，@v1 主版本标签始终指向最新 release；
-      # 锁死到补丁版会跟不上 runner 的 node 运行时，故有意不 pin。
+      # 这个 Action 持续发版，@v1 始终指向最新 release；锁死补丁版会跟不上 runner 的 node 运行时。
       uses: ncipollo/release-action@v1
       with:
         name: R${{ env.DATE }} for ${{ env.FIRMWARE_TAG }}
@@ -442,15 +405,15 @@ jobs:
           **This is OpenWrt Firmware for ${{ env.FIRMWARE_TAG }}**
           ### 📒 固件信息24.10
           - 💻 这是 ${{ env.FIRMWARE_TAG }} 平台使用的 OpenWrt 固件
-          - 🧹 本 Release 只保留**本次**编出的镜像：每次发版后会清理同一 tag 上的历史残留（换过机型留下的 360-t7 之类就是这么来的），清理失败只警告不判红
+          - 🧹 本 Release 只保留本次编出的镜像：同一 tag 上的历史残留每次发版后清掉，清理失败只警告不判红
           - ⚽ 固件源码: ${{ env.REPO_URL }}
           - 💝 源码分支: ${{ env.REPO_BRANCH }}
           - 🔑 默认密码: password
-          - 🏷️ 默认主机名: `AirE-<MAC 后 4 位>`（后缀取 **WAN 侧** 那颗出厂 MAC：fur-602 是 `Factory` 分区 @0x24 的 `08:84:fb:0e:2a:a4`，即 `AirE-2AA4`，与机身铭牌一致。首次开机由 uci-defaults 现场 `mtd_get_mac_binary` 读出来，不写死在镜像里；不能取物理 LAN 口那颗 —— 这块板 u-boot 环境里的 `ethaddr` 是它自己摇出来的（本地管理位为 1），内核因此每次开机给交换机 CPU 口再摇一个随机 MAC，后缀会跟着重启一起变。细节见 README。仅首次开机生效一次，之后自行改名不会被覆盖；前缀换过两代（`AP-` → `Air-` → `AirE-`），老镜像留下的 `AP-<同一后缀>` 与 `Air-<四位十六进制>` 会在刷机后自动改名）
-          - 🌐 默认网络形态: **普通路由器**（没有做纯 AP 化）。按 `board.d/02_network` 的出厂划分 `ucidef_set_interfaces_lan_wan "lan1 lan2 lan3" wan`：`wan` 是 DSA 逻辑口（`&switch` 的 `port@0`）、`lan` 是 `br-lan`（成员 `lan1 lan2 lan3`，分别是 `port@3`/`port@2`/`port@1`），`lan` 静态 `192.168.1.1`、DHCP/DNS 照常开启，刷机后直接访问 http://192.168.1.1。注意 24.10 走内核 DSA，口名与 hanwckf 那套 5.4 老固件（swconfig + CPU 口上的 VLAN 子接口）完全不同，老脚本要改
-          - 📦 只出 **144M 大分区（expand）** 一套镜像：profile `honor_fur-602-expand`，`ubi` 分区 @0x580000 起、扩到 114 MiB（`IMAGE_SIZE := 116736k`），产出 `*-factory.bin`（整分区刷写包）与 `*-squashfs-sysupgrade.bin`。习惯说的「144M 大分区」实际可用就是这 114 MiB —— 同一颗 128 MiB 颗粒，末尾 `Tracebak`/`foxfs` 与 NMBM 预留占掉了剩下的空间。出厂 64M 布局（`mtd_layout_label=default`，`ubi` 64 MiB）本版不再编译：它只在「刷回出厂分区形状」时用得上，而换布局本来就要重刷 factory.bin，U-Boot 两个布局都还认。想要就在 `configs/mt7981-6.6.config` 里把 `CONFIG_TARGET_DEVICE_mediatek_filogic_DEVICE_honor_fur-602=y` 那行的注号去掉
-          - 🔁 刷机与升级：日常升级用 `*-squashfs-sysupgrade.bin`（同布局原地升级）；**从出厂布局（default）换到 expand 必须重刷 `*-factory.bin`**（进 bl-mt798x 的网页 failsafe：`http://192.168.1.1`，上传 factory.bin 时在下拉里选目标布局，页面会顺手 `fw_setenv mtd_layout_label` 并 `saveenv`）。从 hanwckf 老固件首次升到 expand 需要 `sysupgrade -F` 跳过镜像兼容性检查
-          - 🧩 ATF 只编 MT7981 的 BL2（`*mt7981-ram-ddr3-bl2.bin` / `*mt7981-ram-ddr4-bl2.bin`，UART 救砖时按内存颗粒挑一个）：FUR-602 是 MT7981，mt7986/mt7988 的变体在 configs 里显式关掉，省 5 次 TF-A 交叉编译
+          - 🏷️ 默认主机名: `AirE-<MAC 后 4 位>`。后缀取 **WAN 侧**那颗出厂 MAC（fur-602 是 `Factory` @0x24 的 `08:84:fb:0e:2a:a4` → `AirE-2AA4`，与铭牌一致），首次开机由 uci-defaults 现场读，不写死在镜像里。不能取物理 LAN 口那颗：这块板 u-boot 的 `ethaddr` 是自己摇出来的，内核每次开机给 CPU 口再摇一个随机 MAC，后缀会跟着重启变。仅首次开机生效一次；前缀换过两代（`AP-` → `Air-` → `AirE-`），老名会在刷机后自动改。细节见 README
+          - 🌐 默认网络形态: **普通路由器**（没有做纯 AP 化），按 `board.d/02_network` 的出厂划分：`lan` = `br-lan`（成员 `lan1 lan2 lan3` = `port@1/2/3`）、`wan` = DSA 逻辑口 `port@0`，`lan` 静态 `192.168.1.1`，刷机后直接访问 http://192.168.1.1。24.10 走内核 DSA，口名与 hanwckf 5.4 那套（swconfig + CPU 口上的 VLAN 子接口）完全不同，老脚本要改
+          - 📦 只出 **144M 大分区（expand）** 一套镜像：profile `honor_fur-602-expand`，`ubi` 分区 @0x580000 起、114 MiB（`IMAGE_SIZE := 116736k`；习惯说的 144M 实际可用就是这 114 MiB，末尾 `Tracebak`/`foxfs` 与 NMBM 预留占掉剩下的），产出 `*-factory.bin` 与 `*-squashfs-sysupgrade.bin`。出厂 64M 布局不再编译，想要就在 `configs/mt7981-6.6.config` 里给 `CONFIG_TARGET_DEVICE_mediatek_filogic_DEVICE_honor_fur-602=y` 去注
+          - 🔁 日常升级用 `*-squashfs-sysupgrade.bin`；**从出厂布局换到 expand 必须重刷 `*-factory.bin`**（bl-mt798x 网页 failsafe：`http://192.168.1.1`，上传时在下拉里选目标布局，它顺手 `fw_setenv mtd_layout_label`）。从 hanwckf 老固件首次升上来要 `sysupgrade -F` 跳过兼容性检查
+          - 🧩 ATF 只编 MT7981 的两颗 BL2（`*mt7981-ram-ddr3-bl2.bin` / `*mt7981-ram-ddr4-bl2.bin`，UART 救砖按内存颗粒挑），mt7986/mt7988 的变体在 configs 里显式关掉
           ### 🧊 固件版本
           - 固件内核版本：${{ env.VERSION_KERNEL }}
           - 已校验固件组件：${{ env.RELEASE_PACKAGES_INFO }}
@@ -458,9 +421,8 @@ jobs:
           - ${{ env.VERSION_INFO }}
     - name: Prune Stale Release Assets(清理发布页上的历史残留固件)
       if: steps.compile.outputs.status == 'success' && env.FIRMWARE_RELEASE == 'true'
-      # ncipollo/release-action 的 allowUpdates 只增不删：机型换过之后（360-t7 → fur-602）
-      # 旧镜像会永远留在同一个 tag 上。这一步拿本次固件目录当清单，把不在清单里的历史
-      # 固件删掉；比对不上或上传失败时它一个都不删，也不会把发版判红。细节见脚本开头。
+      # ncipollo 的 allowUpdates 只增不删：换过机型后旧镜像会永远留在同一个 tag 上。
+      # 这一步拿本次固件目录当清单删掉不在清单里的历史文件；比对不上时一个都不删、不判红。
       env:
         GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       run: bash "$GITHUB_WORKSPACE/scripts/prune-release-assets.sh" "${{ env.FIRMWARE_TAG }}" "$FIRMWARE_PATH"

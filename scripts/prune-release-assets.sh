@@ -5,21 +5,11 @@
 #   用法：prune-release-assets.sh <release-tag> <固件目录>
 #   依赖：GITHUB_REPOSITORY + GITHUB_TOKEN（工作流里 permissions: contents: write）
 #
-# 为什么需要：ncipollo/release-action 的 allowUpdates: true 只会「新增 + 同名替换」，
-# 本次没产出的旧资产永远留在同一个 tag 上。本仓库的机型从 360-t7 换成 honor_fur-602
-# 之后，Release 页面上就一直挂着再也对不上号的 openwrt-*-360_t7-*.bin，下载的人分不清
-# 哪份是当前的、也看不出刷机该刷哪个。
-#
-# 为什么不用 action 自带的 removeArtifacts: true：那个是先无条件删光全部资产、再上传，
-# 中途上传失败（网络抖一下、glob 没匹配到）Release 就变成所有固件集体 404 的空气贴，
-# 而且日志里看不出删了什么。这里反过来：先让 action 传完，再按「本次产物清单」比对，
-# 只删不在清单里、且后缀确实是编译产物的资产，并且逐个打印结果。
-#
-# 一条自己咬自己的坑：清单本身来自固件目录，所以「目录给错了 / 上传失败」时目录是空的，
-# 那时把资产全删等于把 Release 清空。因此下面有两道保险——清单为空不删、清单里没有一个
-# 名字真出现在资产上也不删（说明传上去的东西和目录对不上，宁可留着脏数据）。
-#
-# 整个脚本失败一律只报 ::warning 不改退出码：清理是锦上添花，不能把已经成功的发版判红。
+# release-action 的 allowUpdates 只新增和同名替换，换机型后旧资产会永远挂在同一个 tag 上；
+# 它自带的 removeArtifacts 又是先删光再上传，上传一失败就变成全员 404 的空气贴。所以这里
+# 传完之后再按本次产物清单比对，只删不在清单里、且后缀确实是编译产物的资产，逐个打印结果。
+# 清单为空、或清单里没有一个名字命中资产时一律不删（目录给错/上传失败时不能把 Release 清空）。
+# 失败只报 ::warning 不改退出码：清理是锦上添花，不能把已经成功的发版判红。
 
 set -uo pipefail
 
@@ -56,12 +46,10 @@ assets=$(mktemp)
 delbody=$(mktemp)
 trap 'rm -f "$resp" "$keep" "$assets" "$delbody"' EXIT
 
-# tag 出现在 URL 路径里，先把几个会改变 URL 结构的字符转义掉（本仓库的两个 tag 用不上，
-# 但 fork 出去的人很爱用 v1.0/beta 这种带斜杠的写法）
+# tag 进 URL 路径，先转义几个会改变 URL 结构的字符（带斜杠的 tag 常见于 fork）
 enc_tag=$(printf '%s' "$tag" | sed -e 's/%/%25/g' -e 's|/|%2F|g' -e 's/#/%23/g' -e 's/|/%7C/g' -e 's/?/%3F/g' -e 's/ /%20/g')
 
-# 本次产物清单 = 固件目录第一层的文件名，和 release-action 的 artifacts: $FIRMWARE_PATH/*
-# 是同一批（子目录不在 glob 里，所以 packages/ 那类不会被传上去）
+# 本次产物清单 = 固件目录第一层文件名，和 release-action 的 artifacts glob 同一批
 find "$dir" -maxdepth 1 -type f -printf '%f\n' | LC_ALL=C sort > "$keep"
 keep_count=$(grep -c . "$keep" || true)
 if [ "${keep_count:-0}" -eq 0 ]; then
@@ -105,8 +93,7 @@ if [ ! -s "$assets" ]; then
 	exit 0
 fi
 
-# 第一道保险：清单里至少有一个名字真的出现在资产上。全部对不上，说明这一步看到的目录
-# 和刚才上传的那批不是一批（或者上传根本没成、glob 写错），此时一律不删。
+# 保险：清单里没有一个名字命中资产，说明这一步看到的目录和上传的那批对不上，一律不删
 matched=0
 while IFS= read -r name; do
 	if cut -f2 "$assets" | grep -qxF "$name"; then
@@ -131,8 +118,7 @@ while IFS=$'\t' read -r id name size; do
 		kept=$((kept + 1))
 		continue
 	fi
-	# 只认编译产物会用的后缀。人手往 Release 上贴的说明书 pdf、发布说明 md 之类
-	# 就算名字不在清单里也不删，只记一笔，免得替别人清了东西还不自知。
+# 只认编译产物的后缀；人手动贴上去的 pdf/md 之类不删，只在 summary 里记一笔
 	case "$name" in
 		*.bin | *.img | *.itb | *.trx | *.elf | *.ubi | *.ubifs | *.kernel | *.rootfs | \
 		*.manifest | *.buildinfo | *.sha256sum | *.sha256sums | *.checks.sha256sum | \

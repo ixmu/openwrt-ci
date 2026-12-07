@@ -1,57 +1,37 @@
 #!/usr/bin/env bash
-# HONOR FUR-602 (MediaTek MT7981 / Filogic 820) 定制脚本。
+# HONOR FUR-602（MediaTek MT7981 / Filogic 820）定制脚本。
 #
-# 由 .github/workflows/Immortalwrt-MT7981-6.6.yml 的 "Customize" 步骤在
-# `make defconfig` **之前**执行，因此这里只能改源码树里的文件（往
-# package/base-files/files/ 下塞东西），不要碰 .config —— 那份在 configs/ 里。
-#
-# 必须显式 set -e：脚本由 CI 直接调用，否则中间任何一步失败都会被静默忽略，
-# 只有最后一条命令的返回值才会决定这一步成败。
+# 由 .github/workflows/Immortalwrt-MT7981-6.6.yml 的 "Customize" 步骤在 make defconfig 之前
+# 执行，所以这里只改源码树里的文件（往 package/base-files/files/ 下塞东西），不碰 .config
+# （那份在 configs/ 里）。set -e 是必需的：CI 直接调用本脚本，否则中间步骤失败会被静默忽略。
 set -euo pipefail
 
-# 本脚本用相对路径写进 OpenWrt 源码树，所以只能在源码根执行（工作流会先
-# cd "$OPENWRT_PATH" 再按绝对路径调用它）。早先有人在 CI 仓库根目录手跑过一次，
-# 结果当场新建出一堆 package/base-files/files/... 空目录，静默且难查，这里加一道守卫。
+# 只能在源码根执行（工作流会先 cd "$OPENWRT_PATH" 再按绝对路径调用）：在 CI 仓库根手跑会
+# 当场新建出一堆 package/base-files/files/… 空目录，静默且难查。
 if [ ! -d package/base-files/files ]; then
 	echo "$0: 请在 OpenWrt/ImmortalWrt 源码根目录执行（找不到 package/base-files/files）" >&2
 	exit 1
 fi
 
-# 默认主机名 = AirE-<MAC 后 4 位>，MAC 取 **WAN 口** 那颗（设备的机身铭牌、网管台账上
-# 登记的都是 WAN 侧 MAC，且每台设备独有）。
+# 默认主机名 = AirE-<WAN 口 MAC 后 4 位>：每台独有，与机身铭牌一致。
 #
-# 为什么不用 LAN 口 MAC：mt7981 这块板的 u-boot 环境里 ethaddr 是它自己摇出来的
-# （真机 u-boot-env: ethaddr=2a:36:af:60:48:a9，本地管理位为 1），内核因此拿不到出厂
-# MAC，只好给交换机 CPU 口 eth0 再摇一个（dmesg: generated random MAC address
-# c6:ad:6a:b0:17:84）—— eth0 的 MAC 每次开机都不同。上一版按「物理 LAN 口」取的就是
-# 它，结果后缀跟着每次重启一起变（真机一度叫 Air-1784）。稳定的那颗在 Factory 分区里：
-# WAN 侧 Factory@0x24 = 08:84:fb:0e:2a:a4（本例后缀 2AA4）、LAN 侧 Factory@0x2a =
-# 08:84:fb:0e:2a:a3，都是烧死的、每台独有；取 WAN 侧顺带就绕开了随机 MAC 这个坑。
-# 注意 board.d/02_network 的 mediatek_setup_macs() 里【没有】fur-602 分支，DTS 的交换
-# 端口也没写 MAC 的 nvmem cell（整机只有 label-mac-device = &gmac0），所以这台机器首次
-# 开机时 network.@device 里根本没有 macaddr 可抄：下面取值顺序的第 1、2 级必然落空，
-# 实际生效的是第 3 级 mtd_get_mac_binary Factory 0x24。前两级是留给 DTS 哪天补上
-# nvmem cell、或用户自己给 wan 段写了 macaddr 的情况，别当成 fur-602 的正常路径。
+# 不能用 LAN 口 MAC —— 这块板 u-boot 的 ethaddr 是自己摇出来的（本地管理位为 1），内核拿不到
+# 出厂 MAC，只能给 CPU 口 eth0 再摇一颗随机 MAC，后缀会跟着每次重启一起变（真机一度叫
+# Air-1784）。稳定那颗在 Factory 分区：WAN @0x24、LAN @0x2a。board.d 没有 fur-602 分支、
+# DTS 也没写 MAC 的 nvmem cell，所以下面第 3 级 mtd_get_mac_binary Factory 0x24 才是实际生效
+# 的那级，前两级只是留给 DTS 补上 cell 或用户自填 macaddr 的情况。
 #
-# MAC 只能等设备第一次开机时算，不能编译进镜像，所以这里塞一个 /etc/uci-defaults
-# 脚本：/etc/init.d/boot 先跑 config_generate（board.d 就是在这儿写 /etc/config/network），
-# 之后才按文件名顺序 source 这些脚本，返回 0 就把它删掉 —— 于是只生效一次。
-#
-# 前缀换过三代：AP- → Air- → 现在的 AirE-。为了让已经刷了旧默认值的设备保配置升级后也能
-# 改过来，脚本额外认「AP-／Air-／AirE-＋四位十六进制」这几类自家产物 —— 老设备上一次算出来
-# 的后缀本身就不可信（早期取的是 eth0 那颗每次重启都变的随机 MAC），必须允许覆盖。AP- 只放行
-# 「AP-＋本机后缀」那一个，免得把用户自己起的 AP-XXYY 一起拍掉；两道判断的区别见下面两处 case。
+# MAC 只能首次开机现算，所以塞一个 uci-defaults 脚本：config_generate 之后 source，返回 0
+# 就自删 —— 只生效一次。前缀换过三代（AP- → Air- → AirE-），旧形状照样认，保配置升级也改得过来。
 hostdir=package/base-files/files/etc/uci-defaults
 mkdir -p "$hostdir"
 cat > "$hostdir/99_device_hostname" <<'HUD'
 #!/bin/sh
 # 由 scripts/immortalwrt.sh 注入：首次开机把主机名设成 AirE-<WAN 口 MAC 后 4 位>。
-# 这个文件被 /etc/init.d/boot 以 source 方式执行（此时 config_generate 已经跑完，
-# /etc/config/network 里 board.d 写的东西都在了），不要依赖 bash 语法。
+# 本文件被 /etc/init.d/boot 以 source 方式执行（board.d 已经跑过），不要用 bash 语法。
 
-# ---- 只改出厂默认值 -------------------------------------------------------
-# 用户自己起的名字不被动。AP-* 与 Air-/AirE-<四位十六进制> 先放行：这几类是本仓库历史镜像
-# 写进去的默认值，等算出本机后缀之后再判断（见下面第二道 case）。
+# 只改出厂默认值，用户自己起的名字不动。AP-* 与 Air-/AirE-<四位十六进制> 是本仓库旧镜像的
+# 默认形状，先放行，等算出本机后缀后再判（见下面第二道 case）。
 cur="$(uci -q get system.@system[0].hostname || true)"
 case "$cur" in
 	'' | ImmortalWrt | OpenWrt | openwrt | AP-* | Air-[0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f] | AirE-[0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f]) ;;
@@ -63,10 +43,9 @@ mac=''      # 最终选中：出厂烧录的那颗（本地管理位 = 0）
 rescue=''   # 兜底：本地管理位 = 1 的随机 MAC，只有前面全部落空才用它
 bad_la=''   # 由 check_mac 置 1，表示候选是随机摇出来的
 
-# 校验 MAC 字符串，顺带认「本地管理位」（第一字节的 0x02）。内核在拿不到出厂 MAC 时
-# 就是摇一颗这种 MAC 出来的，拿它算后缀会让主机名每次重启都变，所以标出来备查。
-# 0x02 落在第一个字节的低半字节上，也就是这颗 MAC 的第二个十六进制字符，查表即可 ——
-# busybox awk 没有 strtonum，各版本 ash 的 $((0x..)) 又不完全一致，别在这儿玩算术。
+# 校验 MAC 字符串，顺带认「本地管理位」（第一字节的 0x02 = 这颗 MAC 的第二个十六进制字符）：
+# 内核拿不到出厂 MAC 时就摇一颗这种 MAC，拿它算后缀主机名每次重启都变。查表不算术 ——
+# busybox awk 没有 strtonum，各版本 ash 的 $((0x..)) 也不一致。
 check_mac() {
 	local c="$1" d
 	bad_la=''
@@ -96,8 +75,7 @@ try_mac() {
 }
 
 # ---- 找出 LAN / WAN 两侧各自的接口名 --------------------------------------
-# 展开一个接口的成员：桥展开成它的端口列表，其余原样返回。uci get 对 list 选项是
-# 一行一个值，所以调用处都当空白分隔的词表用。
+# 展开一个接口的成员：桥展开成端口列表，其余原样返回（uci get 对 list 一行一个值）。
 dev_members() {
 	local want="$1" i name type
 	i=0
@@ -189,10 +167,8 @@ suffix="$(printf '%s' "$mac" | tr -d ':' | tr 'a-f' 'A-F' | tail -c 4)"
 [ "${#suffix}" -eq 4 ] || exit 1
 
 name="AirE-$suffix"
-# 第二道判断：先前放行的 AP-* 只认后缀跟本机 MAC 对得上的那一个，才升级成 AirE-<后缀>；
-# 后缀对不上说明是用户自己起的名字，照旧不动。Air-/AirE-<四位十六进制> 一律覆盖 —— 前一批
-# 镜像用 eth0 那颗随机 MAC 算过后缀，不覆盖的话设备重启一次主机名就跟配置差一次；而前缀本身
-# 换过两次，认旧形状才能让保配置升级的设备也跟上。
+# 第二道判断：先前放行的 AP-* 只认后缀与本机 MAC 对得上的那一个才升级；后缀对不上说明是用户
+# 自己起的名字，不动。Air-/AirE-<四位十六进制> 一律覆盖 —— 旧镜像的后缀是拿 eth0 随机 MAC 算的。
 case "$cur" in
 	'' | ImmortalWrt | OpenWrt | openwrt | "AP-$suffix" | "Air-$suffix" | "AirE-$suffix" | Air-[0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f] | AirE-[0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f]) ;;
 	*) exit 0 ;;
@@ -203,8 +179,7 @@ uci set "system.@system[0].hostname=$name"
 uci commit system
 # 写没写进去要确认一下，否则这条脚本会被当成功删掉，改动反而丢了
 [ "$(uci -q get system.@system[0].hostname)" = "$name" ] || exit 1
-# 本次开机就生效，不用等重启才在提示符上看到新名字；写失败也不算失败，
-# 紧随其后的 reload_config 会从已 commit 的配置里再应用一次
+# 本次开机就生效；写失败不算失败，紧随其后的 reload_config 会再从已 commit 的配置应用一次
 echo "$name" >/proc/sys/kernel/hostname 2>/dev/null || true
 
 exit 0

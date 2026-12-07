@@ -1,20 +1,12 @@
 # ============================================================================
-# busybox-applets.txt —— 假设备根（90-selftest.sh 阶段 3）要链出来的命令清单
+# busybox-applets.txt —— 固件里真有的命令名快照（118 条，去重排序；来源是上一轮产物
+# .config 里的 265 条 BUSYBOX_DEFAULT_*=y）。90-selftest.sh 阶段 3 拿它在 chroot 假根里
+# ln -s busybox <名字>，于是「设备端片段调了镜像里没编的 applet」推 CI 前就自曝。
+# configs 精简成意图种子后不再携带这些开关，清单落在这里；种子里若重新出现
+# CONFIG_BUSYBOX_DEFAULT_xxx，自测以种子为准（先叠 =y 再删 is not set）。
 #
-# 这里是「固件里真有的命令」的快照，不是本机 busybox 的快照：90-selftest.sh 拿它
-# 在 chroot 假根里 ln -s busybox <名字>，于是「设备端片段调了一个镜像里没编的 applet」
-# （od / stat / timeout 那一类）会在推 CI 之前自曝。
-#
-# 为什么要落成快照：2026-12-07 把 configs/mt7981-6.6.config 从 7879 行的 defconfig
-# 回显精简成 300 行上下的意图种子之后，种子里那 265 条 CONFIG_BUSYBOX_DEFAULT_*=y
-# 全被删了（它们逐条等于上游 package/utils/busybox/config 的默认值，不是我们的意图）。
-# 清单不能跟着一起消失，就从上一轮构建产物的 .config 里算出来钉在这儿。
-#
-# 优先级：种子里若重新出现 CONFIG_BUSYBOX_DEFAULT_xxx=y / "# … is not set"，
-# 90-selftest.sh 仍以种子为准（先叠 y、再删 not set），所以这份快照不会挡住未来的改动。
-#
-# 重生成（编译机上有 busybox 和上一轮产物 .config 时；EXTRA 是 Debian 的 busybox
-# 少编但真机确实有的 applet，逐个 busybox <名字> 验过，新增时要一并补）：
+# 重生成（要 busybox 和上一轮产物 .config；EXTRA = Debian 的 busybox 少编、真机确实
+# 有的 applet，逐个 busybox <名字> 验过）：
 #   bb_list=$(busybox --list)
 #   EXTRA='flock fsync lock nice ntpd pgrep resize'
 #   sed -n 's/^CONFIG_BUSYBOX_DEFAULT_\([A-Z0-9_]*\)=y$/\1/p' 上一轮的.config \
@@ -27,7 +19,6 @@
 #     printf '%s\n' "$n"
 #   done | LC_ALL=C sort -u
 #
-# 基线：上一轮产物 .config（265 条 BUSYBOX_DEFAULT_*=y）→ 118 条命令名，去重排序。
 # ============================================================================
 [
 [[

@@ -32,10 +32,8 @@ env:
   # 配置校验：make defconfig 后逐项核对 CONFIG_FILE 里请求的 =y/=m 是否真的编进了固件
   # strict=立即失败（默认）  warn=只在 Job Summary 里报告  off=跳过
   CONFIG_CHECK: strict
-  # 固件包校验：名单为空即跳过。要验哪些关键组件就往里加（空格分隔），
-  # 例如 2026-12-05 那次产物清单里确实存在的 luci-theme-argon、luci-app-smartdns、kmod-wireguard。
-  # MT7981 那条工作流已经在用它（名单见那边的 env 注释：无线三件套 + NAND 运维工具 +
-  # VPN + 中文支持），要上照抄一份即可。
+  # 固件包校验：名单为空即跳过。要验哪些关键组件就往里加（空格分隔），写法与理由
+  # 见 MT7981 那条工作流的 env 注释，照抄一份即可。
   RELEASE_CHECK_PACKAGES: ''
   TZ: Asia/Shanghai
 
@@ -64,8 +62,8 @@ jobs:
       env:
         DEBIAN_FRONTEND: noninteractive
       run: |
-        # 依赖由 ImmortalWrt 官方脚本统一安装（gcc/clang/node/go/upx/po2lmo 等），这里只补它没装的包。
-        # 之前那份手写包清单几乎全部与脚本重复，还会用 apt 的 upx-ucl 2.x 覆盖脚本装的 upx 5.x。
+        # 依赖由 ImmortalWrt 官方脚本统一安装，这里只补它没装的（手写清单会撞上重复，
+        # 还会用 apt 的 upx-ucl 2.x 覆盖脚本装的 upx 5.x）。
         sudo bash -c 'bash <(curl -sL https://build-scripts.immortalwrt.org/init_build_environment.sh)'
         sudo -E apt -yqq update
         sudo -E apt -yqq install dos2unix libfuse-dev libncurses5-dev libncursesw5-dev
@@ -102,10 +100,8 @@ jobs:
         SOURCE_REPO="$(echo $REPO_URL | awk -F '/' '{print $(NF)}')"
         echo "SOURCE_REPO=$SOURCE_REPO" >> $GITHUB_ENV
 
-        # 同时兼容完整 dump（CONFIG_TARGET_BOARD="qualcommax"）与精简写法
-        # （CONFIG_TARGET_qualcommax=y + CONFIG_TARGET_qualcommax_ipq60xx=y）
-        # head -n1：完整 dump 出来的 config 里这两行可能自带重复（在文件头补注释时最容易撞上），
-        # 多行值写进 GITHUB_ENV 会被丢掉，工具链缓存 key 和产物名就会跟着变形
+        # 同时兼容完整 dump（CONFIG_TARGET_BOARD="qualcommax"）与精简写法（CONFIG_target_sub=y）。
+        # head -n1：完整 dump 里这两行可能自带重复，多行值写进 GITHUB_ENV 会被丢掉。
         DEVICE_TARGET=$(grep -oP '^CONFIG_TARGET_BOARD="\K[^"]+' "$CONFIG_FILE" | head -n1 || true)
         DEVICE_SUBTARGET=$(grep -oP '^CONFIG_TARGET_SUBTARGET="\K[^"]+' "$CONFIG_FILE" | head -n1 || true)
         if [ -z "$DEVICE_TARGET" ] || [ -z "$DEVICE_SUBTARGET" ]; then
@@ -156,10 +152,9 @@ jobs:
         [ -f "$GITHUB_WORKSPACE/$CONFIG_FILE" ] || { echo "::error title=配置缺失::找不到 $CONFIG_FILE"; exit 1; }
         [ -f .config ] || { echo "::error title=defconfig 未生成 .config::Load Custom Configuration 步骤可能没跑成功"; exit 1; }
 
-        # 只比较 =y/=m 两类开关项：改字符串值、关闭项（is not set）都忽略。
-        # 按“开关名”判断是否丢失，按“整行”判断是否改了值：
-        #   丢失 = 请求过、defconfig 后连 =y/=m 都没有       -> 上游改名/删包/依赖不满足，strict 下失败
-        #   改值 = 仍在固件里，只是 =y 与 =m 互换（被 select 强制内置或被依赖模块化）-> 只报告，不失败
+        # 只比 =y/=m 两类开关项（字符串值、is not set 都忽略）。按名判断是否丢失、按整行
+        # 判断是否改了值：丢失 = defconfig 后连 =y/=m 都没有（上游改名/删包/依赖不满足），
+        # strict 下失败；改值 = 只是 =y↔=m 互换（被 select 内置或被依赖模块化），只报告不失败。
         want=$(grep -oP '^CONFIG_[A-Za-z0-9_.+-]+=(y|m)$' "$GITHUB_WORKSPACE/$CONFIG_FILE" | LC_ALL=C sort -u)
         have=$(grep -oP '^CONFIG_[A-Za-z0-9_.+-]+=(y|m)$' .config | LC_ALL=C sort -u)
         want_names=$(printf '%s\n' "$want" | sed 's/=[ym]$//' | grep . | LC_ALL=C sort -u)
@@ -253,8 +248,7 @@ jobs:
         echo "VERSION_KERNEL=${VERSION_KERNEL:-unknown}" >> "$GITHUB_ENV"
         cp "$OPENWRT_PATH/.config" build.config
         mkdir -p packages
-        # 21.02/23.05 打包成 ipk，24.10+/25.x 打包成 apk（取决于 CONFIG_USE_APK）。
-        # 两种后缀都收，源码换分支时这里不用跟着改；真的没产物由下面的非空断言拦住。
+        # 21.02/23.05 出 ipk，24.10+ 出 apk：两种后缀都收，换分支不用跟着改。
         mv -f "$OPENWRT_PATH"/bin/packages/*/*/*.ipk packages/ 2>/dev/null || true
         mv -f "$OPENWRT_PATH"/bin/packages/*/*/*.apk packages/ 2>/dev/null || true
         [ -n "$(ls -A packages)" ] || { echo "::error title=缺少软件包::$PWD/packages 为空，bin/packages 下没有 ipk/apk"; exit 1; }
@@ -293,9 +287,8 @@ jobs:
         fi
 
         set -f
-        # 名单条目有两种写法：`pkg` 只要求出现在清单里；`pkg=版本` 额外要求清单里的版本不低于它。
-        # 版本下限用来守住“修了 bug 的那个 PKG_RELEASE 真的进了镜像”：工具链缓存复用、
-        # feeds 没更新、产物被旧 ipk 覆盖都会让它静静回退，而发出来的 Release 看起来一模一样。
+        # 条目两种写法：`pkg` 只要求出现在清单里；`pkg=版本` 额外要求版本不低于它——用来
+        # 守住「修了 bug 的那个 PKG_RELEASE 真的进了镜像」（缓存复用/产物被旧包覆盖都会悄悄回退）。
         list=$(mktemp)
         want=$(mktemp)
         req=$(mktemp)
@@ -368,8 +361,7 @@ jobs:
 
     - name: Upload Firmware To Release(发布固件)
       if: steps.compile.outputs.status == 'success' && env.FIRMWARE_RELEASE == 'true'
-      # 这个 Action 持续发版，@v1 主版本标签始终指向最新 release；
-      # 锁死到补丁版会跟不上 runner 的 node 运行时，故有意不 pin。
+      # 这个 Action 持续发版，@v1 始终指向最新 release；锁死补丁版会跟不上 runner 的 node 运行时。
       uses: ncipollo/release-action@v1
       with:
         name: R${{ env.DATE }} for ${{ env.FIRMWARE_TAG }}
@@ -393,9 +385,8 @@ jobs:
           - ${{ env.VERSION_INFO }}
     - name: Prune Stale Release Assets(清理发布页上的历史残留固件)
       if: steps.compile.outputs.status == 'success' && env.FIRMWARE_RELEASE == 'true'
-      # ncipollo/release-action 的 allowUpdates 只增不删：机型换过之后（360-t7 → fur-602）
-      # 旧镜像会永远留在同一个 tag 上。这一步拿本次固件目录当清单，把不在清单里的历史
-      # 固件删掉；比对不上或上传失败时它一个都不删，也不会把发版判红。细节见脚本开头。
+      # allowUpdates 只增不删：换过机型后旧镜像会永远留在同一个 tag 上。这一步拿本次
+      # 固件目录当清单删掉历史残留；比对不上时一个都不删、不判红。
       env:
         GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       run: bash "$GITHUB_WORKSPACE/scripts/prune-release-assets.sh" "${{ env.FIRMWARE_TAG }}" "$FIRMWARE_PATH"

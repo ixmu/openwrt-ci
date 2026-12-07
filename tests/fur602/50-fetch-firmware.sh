@@ -11,12 +11,11 @@
 #   ./50-fetch-firmware.sh --list-tags
 #   nohup ./50-fetch-firmware.sh --wait >/tmp/fur602-fetch.log 2>&1 &   后台提前备货
 #
-# tag 名不是写死的：从 .github/workflows/*.yml 里的 env.FIRMWARE_TAG 读，
-# 与工作流共用一个来源（曾用名 Immortalwrt-MT7981-5.4，改名后落到新 tag）。
+# tag 名不写死：从 .github/workflows/*.yml 的 env.FIRMWARE_TAG 读，与工作流共用一个来源；
 # 仓库坐标取自 git remote（不是 ixmu/openwrt-ci 时会照实打印用哪儿）。
 #
-# 下载完强制走 sha256sums 校验，校验不过直接以非 0 退出：刷进 NAND 之前别指望
-# 「看着文件名对就行」，factory.bin 缺一段是变砖，不是报错。
+# 下载完强制走 sha256sums 校验，不过就直接非 0 退出：刷进 NAND 之前别指望「看着文件名对就行」，
+# factory.bin 缺一段是变砖，不是报错。
 # ============================================================================
 set -u
 HERE=$(dirname "$(readlink -f "$0")")
@@ -47,7 +46,7 @@ while [ $# -gt 0 ]; do
     --assets)   DO_ASSETS=1; shift ;;
     --interval) INTERVAL="${2:-60}"; shift 2 ;;
     --max-wait) MAXWAIT="${2:-6h}"; shift 2 ;;
-    -h|--help)  sed -n '2,24p' "$0"; exit 0 ;;
+    -h|--help)  sed -n '2,19p' "$0"; exit 0 ;;
     *) echo "未知参数：$1" >&2; exit 2 ;;
   esac
 done

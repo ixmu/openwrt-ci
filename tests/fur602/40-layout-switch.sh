@@ -8,25 +8,18 @@
 #   ./40-layout-switch.sh --restore 文件 --yes  拿备份逐条 fw_setenv 写回去
 #
 # 两处独立取证（少一处都算判据不成立）：
-#   A) u-boot env 里的 mtd_layout_label —— 值为 default / expand(114m)，
-#      没设时 u-boot 按 "default" 处理（bl-mt798x: board/mediatek/common/mtd_layout.c
-#      的 get_mtd_layout_label()，取不到 env 就返回 "default"）；
-#   B) 内核看到的 ubi 分区大小 —— 由刷进去的那套 DTB 决定：
-#      target/linux/mediatek/dts/mt7981b-honor-fur-602.dts       0x4000000 = 64 MiB
-#      target/linux/mediatek/dts/mt7981b-honor-fur-602-expand.dts 0x7200000 = 114 MiB
-#   两者不一致 = env 说的和实际刷进去的镜像不是一套，bl-mt798x 会按 env 那套去挂
-#   ubi 卷，很可能直接起不来（表现是「刷完变砖/回 web failsafe」）。
+#   A) u-boot env 的 mtd_layout_label —— default / expand(114m)，没设时 u-boot 按 "default" 处理
+#      （bl-mt798x 的 get_mtd_layout_label() 取不到 env 就返回 "default"）；
+#   B) 内核看到的 ubi 分区大小 —— 由刷进去的那套 DTB 决定：mt7981b-honor-fur-602.dts 是
+#      0x4000000 = 64 MiB，mt7981b-honor-fur-602-expand.dts 是 0x7200000 = 114 MiB。
+#   两者不一致 = env 说的和实际刷进去的不是一套，bl-mt798x 按 env 去挂 ubi 卷，表现是起不来。
 #
-# 换布局的流程与坑（务必看完再 --set）：
-#   * --set 只改 env 里的一个字符串，Flash 里的镜像不会跟着变；改完必须用
-#     **对应布局的 factory.bin** 重刷（web failsafe http://192.168.1.1 上传，
-#     它自己会顺手把 mtd_layout_label 设成对应值）。sysupgrade 不支持换布局：
-#     filogic.mk 注释写明 ubi 卷是复用而不是重建（target/linux/mediatek/image/
-#     filogic.mk 里 honor_fur-602 那段上面的说明）。
-#   * u-boot env 只有 1 个副本（uboot-envtools/files/mediatek_filogic 里
-#     ubootenv_add_uci_config 的最后一个参数是 1，envsize 0x20000 落在 512 KiB 的
-#     u-boot-env 分区开头），写坏了没有备份可回退 —— 所以 --set 之前先自动 dump 一份，
-#     恢复办法只剩重刷 bl-mt798x 的 web failsafe。
+# 换布局的坑（务必看完再 --set）：
+#   * --set 只改 env 里一个字符串，Flash 里的镜像不跟着变；改完必须用**对应布局的 factory.bin**
+#     重刷（web failsafe http://192.168.1.1 上传，它自己会把 mtd_layout_label 设成对应值）。
+#     sysupgrade 不支持换布局：filogic.mk 写明 ubi 卷是复用而不是重建。
+#   * u-boot env 只有 1 个副本（uboot-envtools 里 ubootenv_add_uci_config 最后一个参数是 1），
+#     写坏了没有备份可回退 —— 所以 --set 之前先自动 dump 一份。
 # ============================================================================
 set -u
 HERE=$(dirname "$(readlink -f "$0")")
@@ -40,7 +33,7 @@ while [ $# -gt 0 ]; do
     --yes)      ASSUME_YES=1; shift ;;
     --dump-env) DO_DUMP=1; shift ;;
     --restore)  RESTORE="${2:-}"; shift 2 ;;
-    -h|--help)  sed -n '2,32p' "$0"; exit 0 ;;
+    -h|--help)  sed -n '2,23p' "$0"; exit 0 ;;
     *) echo "未知参数：$1" >&2; exit 2 ;;
   esac
 done
