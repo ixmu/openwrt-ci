@@ -1,4 +1,4 @@
-name: Immortalwrt-MT7981-6.6
+name: Immortalwrt-MT7981-6.18
 
 on:
   workflow_dispatch:
@@ -13,8 +13,8 @@ on:
       - main
     # 只让影响编译结果的文件变动触发构建，改文档不会白烧一次数小时的构建
     paths:
-      - .github/workflows/Immortalwrt-MT7981-6.6.yml
-      - configs/mt7981-6.6.config
+      - .github/workflows/Immortalwrt-MT7981-6.18.yml
+      - configs/mt7981-6.18.config
       - scripts/immortalwrt.sh
       # prune-release-assets.sh 故意不列：只影响发版最后一步的清理，不影响镜像内容
   schedule:
@@ -22,7 +22,7 @@ on:
 
 # 同一固件的构建排队执行：定时任务与 push 同时触发时不会并行抢占 runner，也不会互相覆盖 Release
 concurrency:
-  group: build-immortalwrt-mt7981-6.6
+  group: build-immortalwrt-mt7981-6.18
   cancel-in-progress: false
 
 # 发布 Release 需要写权限；显式声明，避免仓库默认令牌权限被改成只读时最后一步才失败
@@ -30,17 +30,18 @@ permissions:
   contents: write
 
 env:
-  # 源码 = ixmu/immortalwrt 的 openwrt-24.10 分支（它是 immortalwrt/immortalwrt 的 fork，
+  # 源码 = ixmu/immortalwrt 的 master 分支（它是 immortalwrt/immortalwrt 的 fork，
   # 追上游用页面上的 "Sync fork"）。改这两行会换掉工具链缓存 mixkey，第一次构建冷启动。
   REPO_URL: https://github.com/ixmu/immortalwrt
-  REPO_BRANCH: openwrt-24.10
-  CONFIG_FILE: configs/mt7981-6.6.config
+  REPO_BRANCH: master
+  CONFIG_FILE: configs/mt7981-6.18.config
   DIY_SCRIPT: scripts/immortalwrt.sh
   CACHE_TOOLCHAIN: true
   UPLOAD_BIN_DIR: false
   FIRMWARE_RELEASE: true
-  # Release tag 与工作流同名（曾用名 Immortalwrt-MT7981-5.4，旧 tag 的 Release 停在原地不改）
-  FIRMWARE_TAG: Immortalwrt-MT7981-6.6
+  # Release tag 与工作流同名，跨内核大版本就跟着改名（曾用名 Immortalwrt-MT7981-5.4、
+  # Immortalwrt-MT7981-6.6）。旧 tag 的 Release 停在原地不再更新。
+  FIRMWARE_TAG: Immortalwrt-MT7981-6.18
   # 配置校验：make defconfig 后逐项核对 CONFIG_FILE 里请求的 =y/=m 是否真的编进了固件
   # strict=立即失败（默认）  warn=只在 Job Summary 里报告  off=跳过
   CONFIG_CHECK: strict
@@ -279,7 +280,8 @@ jobs:
         echo "VERSION_KERNEL=${VERSION_KERNEL:-unknown}" >> "$GITHUB_ENV"
         cp "$OPENWRT_PATH/.config" build.config
         mkdir -p packages
-        # 21.02/23.05 出 ipk，24.10+ 出 apk：两种后缀都收，换分支不用跟着改。
+        # 出 ipk 还是 apk 由源码分支的 USE_APK 决定（主干默认 y，24.10 那支还 depends on
+        # BROKEN 所以只有 ipk）：两种后缀都收，换分支不用跟着改。
         mv -f "$OPENWRT_PATH"/bin/packages/*/*/*.ipk packages/ 2>/dev/null || true
         mv -f "$OPENWRT_PATH"/bin/packages/*/*/*.apk packages/ 2>/dev/null || true
         [ -n "$(ls -A packages)" ] || { echo "::error title=缺少软件包::$PWD/packages 为空，bin/packages 下没有 ipk/apk"; exit 1; }
@@ -409,7 +411,7 @@ jobs:
           - 🔑 默认密码: password
           - 🏷️ 默认主机名: `AirE-<后 4 位>`，后缀是机身铭牌上那颗 WAN MAC 的后 4 位，首次开机现场读 `Factory@0x24` —— 不写死在镜像里、只生效一次，旧镜像留下的 `AP-`/`Air-` 默认名一并改掉。为什么不用 LAN 口那颗见 README
           - 🌐 默认网络: **普通路由器**（未做纯 AP 化），`lan` = `br-lan`（`lan1`/`lan2`/`lan3` = `port@3`/`port@2`/`port@1`）、`wan` = DSA 逻辑口 `port@0`；`lan` 静态 `192.168.1.1`，刷机后直接访问 http://192.168.1.1
-          - 📦 只有 **144M 大分区（expand）** 一套（`ubi` 卷 @0x580000 起、114 MiB）：日常升级用 `*-expand-squashfs-sysupgrade.bin`；出厂 64M 布局（default）的设备首次刷机用 `*-expand-squashfs-factory.bin`，进 bl-mt798x 的网页 failsafe（http://192.168.1.1）上传、在下拉里选 expand（它顺手写 `mtd_layout_label`）。出厂布局本版不编，想要就在 `configs/mt7981-6.6.config` 里给 `…DEVICE_honor_fur-602=y` 去注；从 hanwckf 老固件首次升上来要 `sysupgrade -F` 跳过兼容性检查
+          - 📦 只有 **144M 大分区（expand）** 一套（`ubi` 卷 @0x580000 起、114 MiB）：日常升级用 `*-expand-squashfs-sysupgrade.bin`；出厂 64M 布局（default）的设备首次刷机用 `*-expand-squashfs-factory.bin`，进 bl-mt798x 的网页 failsafe（http://192.168.1.1）上传、在下拉里选 expand（它顺手写 `mtd_layout_label`）。出厂布局本版不编，想要就在 `configs/mt7981-6.18.config` 里给 `…DEVICE_honor_fur-602=y` 去注；从 hanwckf 老固件首次升上来要 `sysupgrade -F` 跳过兼容性检查
           - 🧩 附 UART 救砖用的两颗 MT7981 BL2：`mt7981-ram-ddr3-bl2.bin` / `mt7981-ram-ddr4-bl2.bin`（按内存颗粒挑一个；本机型没实测颗粒类型，两种各留一份）
           - 🧹 本 Release 只保留本次编出的镜像，同一 tag 上的历史残留发版后自动清掉；清理失败只警告不判红
           ### 🧊 固件版本

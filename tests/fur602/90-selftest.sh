@@ -22,7 +22,7 @@ set -u -o pipefail
 HERE=$(dirname "$(readlink -f "$0")")
 SELF=$(basename "$0")
 ROOT_REPO=$(cd "$HERE/../.." && pwd)
-YML=$(ls "$ROOT_REPO"/.github/workflows/Immortalwrt-MT7981-6.6.yml 2>/dev/null | head -n1)
+YML=$(ls "$ROOT_REPO"/.github/workflows/Immortalwrt-MT7981-6.18.yml 2>/dev/null | head -n1)
 
 STAGE_WANT=''; KEEP=0; VERBOSE=0
 while [ $# -gt 0 ]; do
@@ -293,14 +293,14 @@ mtd0: 00100000 00020000 "BL2"'
   eval "$_devq_saved"
 
   # ---- f602_wireless_aps：两种 netifd 形状都要吃，第 4 列（config htmode）是新加的 ----
-  # 真机 24.10 走 interfaces[]，老 netifd 走 devices{}。10 的「AP 实际带宽 vs 期望」第 4 列取自
+  # 真机走 interfaces[]，老 netifd 走 devices{}。10 的「AP 实际带宽 vs 期望」第 4 列取自
   # 这里，形状认错 → 整条判据静默 SKIP，「2.4G 到底跑 HE20 还是 HE40」就没答案了。
   if command -v jq >/dev/null 2>&1; then
     _aps_if='{"radio0":{"up":true,"config":{"htmode":"HE40"},"interfaces":[
               {"section":"d_r0","ifname":"phy0-ap0","config":{"mode":"ap"}}]},
              "radio1":{"up":true,"config":{"htmode":"HE160"},"interfaces":[
               {"section":"d_r1","ifname":"phy1-ap0","config":{"mode":"ap"}}]}}'
-    expect_eq 'wireless_aps：interfaces 形状（真机 24.10）' \
+    expect_eq 'wireless_aps：interfaces 形状（真机同款）' \
       "$(printf 'radio0\tphy0-ap0\ttrue\tHE40\nradio1\tphy1-ap0\ttrue\tHE160')" \
       "$(printf '%s' "$_aps_if" | f602_wireless_aps)"
     expect_eq 'wireless_aps：devices 形状（老 netifd，键即接口名）' \
@@ -367,7 +367,7 @@ fr_board_json() {
     expand) m='HONOR FUR-602/603 (expand 114M layout)'; b='honor,fur-602-expand' ;;
     *)      m='HONOR FUR-602/603 (stock layout)'; b='honor,fur-602' ;;
   esac
-  printf '{"hostname":"%s","release":"24.10.0","model":"%s","board_name":"%s"}\n' \
+  printf '{"hostname":"%s","release":"SNAPSHOT","model":"%s","board_name":"%s"}\n' \
     "$(cat "$FR/tmp/hostname")" "$m" "$b" > "$FR/tmp/ubus-board.json"
 }
 
@@ -448,14 +448,14 @@ EOF
   # ---------------------------------------------------- 按真机现状做 fixture ---
   fx /etc/openwrt_release <<'EOF'
 DISTRIB_ID='ImmortalWrt'
-DISTRIB_RELEASE='24.10.0'
+DISTRIB_RELEASE='SNAPSHOT'
 DISTRIB_REVISION='r0+selftest'
 DISTRIB_TARGET='mediatek/filogic'
 DISTRIB_ARCH='arm_cortex_a76_cpuid'
-DISTRIB_DESCRIPTION='ImmortalWrt 24.10.0-r0+selftest'
+DISTRIB_DESCRIPTION='ImmortalWrt SNAPSHOT r0+selftest'
 EOF
   fx /etc/banner <<'EOF'
- ImmortalWrt 24.10.0 selftest fixture
+ ImmortalWrt SNAPSHOT selftest fixture
 EOF
   fx /etc/fw_env.config <<'EOF'
 /dev/mtd1 0x0 0x20000 0x20000 1
@@ -758,7 +758,7 @@ case $me in
       network.interface.lan) cat /tmp/ubus-lan.json ;;
       network.interface.wan) cat /tmp/ubus-wan.json ;;
       dhcp)          cat /tmp/ubus-dhcp.json ;;
-      # 24.10 的 AP 网卡名是 phyN-apN（没有 wlanN），匹配串按真机名收口；
+      # AP 网卡名是 phyN-apN（没有 wlanN），匹配串按真机名收口；
       # 老写法里的 *wlan0* 留着当防御。落到 *) 的那一支是兜底，不再冒充 5G。
       iwinfo)        case $rest in
                        *phy1*|*radio1*|*wlan1*) cat /tmp/ubus-iwinfo-1.json ;;
@@ -895,7 +895,7 @@ case $me in
   #    命中 Oops）、含 ubi warning（不含 : error）、含 NMBM/BMT（不含 error），全都该 PASS；
   #    reserved mem 给 5 行。
   dmesg)
-    printf '[    0.000000] Linux version 6.6.93 (selftest@buildhost) #0\n'
+    printf '[    0.000000] Linux version 6.18.66 (selftest@buildhost) #0\n'
     printf '[    0.000000] OF: reserved mem: 0x0000000042ff0000..0x0000000042ffffff (64 KiB) map non-reusable ramoops@42ff0000\n'
     printf '[    0.000000] OF: reserved mem: 0x0000000043000000..0x000000004302ffff (192 KiB) nomap non-reusable secmon@43000000\n'
     printf '[    0.000000] OF: reserved mem: 0x0000000047c80000..0x0000000047d7ffff (1024 KiB) nomap non-reusable wmcpu-reserved@47c80000\n'
@@ -922,7 +922,7 @@ case $me in
     printf '[   14.471498] bridger[1989]: memfd_create() called without MFD_EXEC or MFD_NOEXEC_SEAL set\n'
     ;;
   logread)
-    printf 'selftest: kernel: Linux version 6.6.93\n'
+    printf 'selftest: kernel: Linux version 6.18.66\n'
     printf 'selftest: procd: -ubus- started\n'
     printf 'selftest: netifd: interface lan setup\n'
     # 真机每次 ACS 之后都会有的两行（pri/sec 照抄）。默认夹具刻意做成「config HE40 而 iwinfo HE20」，
@@ -974,16 +974,16 @@ SHIM
   # /usr/sbin 靠前，那条真 busybox 会把桩挡掉（survey 拿回来是空的，判据静默降级）。
   ln -sf ../usr/sbin/fur602-shim "$FR/bin/iw"     2>/dev/null || true
   ln -sf ../usr/sbin/fur602-shim "$FR/usr/bin/nc" 2>/dev/null || true
-  # uname 做成脚本：假根跑的是 x86_64 上的编译机内核，不覆盖成 6.6.x/arm64 的话
-  # 「内核是 6.6.x」这条会被主机内核骗过去
+  # uname 做成脚本：假根跑的是 x86_64 上的编译机内核，不覆盖成 6.18.x/arm64 的话
+  # 「内核是 6.18.x」这条会被主机内核骗过去
   fxe /bin/uname <<'EOF'
 #!/bin/sh
 case "$1 ${1-}" in
-  -r*)        printf '6.6.93\n' ;;
+  -r*)        printf '6.18.66\n' ;;
   -n*|' ')   printf '%s\n' "$(cat /tmp/hostname 2>/dev/null || echo OpenWrt)" ;;
   -s*)        printf 'Linux\n' ;;
   -m*|-p*)    printf 'aarch64\n' ;;
-  *)          printf 'Linux OpenWrt 6.6.93 #0 SMP aarch64 GNU/Linux\n' ;;
+  *)          printf 'Linux OpenWrt 6.18.66 #0 SMP aarch64 GNU/Linux\n' ;;
 esac
 EOF
   # uptime/busybox 版本也固定住（busybox 真身是编译机那把，--list 数量会跟着版本漂）
@@ -995,7 +995,7 @@ EOF
 AirE-2AA4
 EOF
   fr_board_json default   # 布局切的时候会重刷这份（见 fakeroot_set_layout）
-  # 真机 24.10 的 netifd 把 AP 放在 radio.interfaces[]（每项带 section/ifname/config），老版本才放
+  # 真机的 netifd 把 AP 放在 radio.interfaces[]（每项带 section/ifname/config），老版本才放
   #  devices{}。夹具按真机形状重做，config 里连 path/band/htmode/country 都照抄；devices 那一支的
   #  回归由 stage2 的纯函数单测覆盖（两种形状都要吃）。
   fx /tmp/ubus-wireless.json <<'EOF'
@@ -1139,7 +1139,7 @@ _f602_bb_applet() {   # _f602_bb_applet <BUSYBOX_DEFAULT_ 之后的符号名> ->
 # （先叠 =y 再删 is not set）。清单另找地方钉住，是因为 configs 精简时把那几百条
 # BUSYBOX_DEFAULT_* 赋值删了（它们逐条等于上游默认值，不是本仓库的意图）。
 f602_busybox_firmware_cmds() {
-  local cfg="$ROOT_REPO/configs/mt7981-6.6.config" fix="$HERE/busybox-applets.txt" sym
+  local cfg="$ROOT_REPO/configs/mt7981-6.18.config" fix="$HERE/busybox-applets.txt" sym
   local on="$WORK/bb.on" off="$WORK/bb.off"
   if [ ! -r "$fix" ]; then
     printf '%s\n' cat grep awk sed tr cut dd hexdump head tail wc printf ls ln cp mv \
@@ -1389,7 +1389,7 @@ stage3() {
       tr ' ' '\n' > "$FR/tmp/pkglist.txt"
     _f602_ok '包名单夹具与 YAML 同源' "$(wc -l < "$FR/tmp/pkglist.txt" | tr -d ' ') 个包名（YAML 现读）"
   else
-    _f602_skip '包名单夹具与 YAML 同源' '找不到 .github/workflows/Immortalwrt-MT7981-6.6.yml'
+    _f602_skip '包名单夹具与 YAML 同源' '找不到 .github/workflows/Immortalwrt-MT7981-6.18.yml'
   fi
   make_ssh_stub
 
@@ -1444,7 +1444,7 @@ stage3() {
   no '10 退出码' "$rc（FAIL 条数即退出码，非 0 不代表自测失败）"
   local p
   # 名单里的 a|b 表示「任一命中即可」：10 在「编译机有 jq / 没 jq」时走的是两条不同分支。
-  for p in '发行版是 ImmortalWrt 24.10' '内核是 6.6.x' '主机名（AirE-<WAN MAC 后 4 位>）' \
+  for p in '发行版是 ImmortalWrt SNAPSHOT' '内核是 6.18.x' '主机名（AirE-<WAN MAC 后 4 位>）' \
            'system.hostname 与内核主机名一致' 'compatible 是本机型的' \
            '注入的 uci-defaults 已自我删除' 'DTB 与 board_name 指向同一布局' \
            '刷进去的镜像三处自洽' 'env 标签与已刷镜像同 layout' 'ubi 分区起点' \
@@ -1546,7 +1546,7 @@ stage3() {
 
   # 真机上的两个已知行为变化：443 不听（出厂配置注释掉了）、没有 ethaddr
   if awk -F'\t' '$2=="SKIP" && $3 ~ /https/ {f=1} END{exit !f}' "$WORK/out/10-default.tsv"; then
-    _f602_ok '夹具：listen_https 注释掉时降级成 SKIP' '不再误判 FAIL（24.10 出厂 uhttpd 就是这样）'
+    _f602_ok '夹具：listen_https 注释掉时降级成 SKIP' '不再误判 FAIL（出厂 uhttpd 就是这样）'
   else
     _f602_bad '夹具：listen_https 注释掉时降级成 SKIP' '假根里 uhttpd.main.listen_https 是注释行，却没走到 SKIP 分支'
   fi
@@ -1775,7 +1775,7 @@ stage4() {
   t '顶层 README 指到了 tests/fur602' grep -q 'tests/fur602' "$ROOT_REPO/README.md"
   # 只查两份 README：脚本注释里允许出现老固件的口名（那是历史形态不是当前口名），
   # 连 *.sh 一起扫的话，规则文本自己就带着这个模式，永远绿不了。
-  t '两份 README 不提老固件的 VLAN 子接口（24.10 是 DSA，口名 lan1/lan2/lan3/wan）' \
+  t '两份 README 不提老固件的 VLAN 子接口（现在是 DSA，口名 lan1/lan2/lan3/wan）' \
     bash -c '! grep -Il "eth0\.[12]" "$1" "$2" >/dev/null' _ "$HERE/README.md" "$ROOT_REPO/README.md"
   # ⑦ checks.tsv 必须「一行一条判据」：详情里带换行会把记录劈成两行，第二行没有 STATUS，按列
   #    统计就漏计（f602_wireless_aps 的两行夹具就是这么劈的）。这里钉住压平真的生效；[0-9] 手写

@@ -7,7 +7,7 @@
 #                                     （本仓库只编 expand 一套；老 tag 上还有 default 那套，--all 才一起下）
 #   ./50-fetch-firmware.sh --wait         先等这次构建跑完再下（CI 还在跑时用）
 #   ./50-fetch-firmware.sh --interval 60 --max-wait 5h   配合 --wait
-#   ./50-fetch-firmware.sh --tag Immortalwrt-MT7981-6.6 --dest ~/fur602-fw
+#   ./50-fetch-firmware.sh --tag Immortalwrt-MT7981-6.18 --dest ~/fur602-fw
 #   ./50-fetch-firmware.sh --list-tags
 #   nohup ./50-fetch-firmware.sh --wait >/tmp/fur602-fetch.log 2>&1 &   后台提前备货
 #
@@ -26,7 +26,7 @@ ROOT=$(cd "$HERE/../.." && pwd)
 YML=$(ls "$ROOT/.github/workflows/"*.yml 2>/dev/null | head -n1)
 DEF_TAG=''
 [ -n "$YML" ] && DEF_TAG=$(sed -n 's/^[[:space:]]*FIRMWARE_TAG:[[:space:]]*//p' "$YML" | head -n1)
-[ -n "$DEF_TAG" ] || DEF_TAG=Immortalwrt-MT7981-6.6
+[ -n "$DEF_TAG" ] || DEF_TAG=Immortalwrt-MT7981-6.18
 
 API=$(git -C "$ROOT" config --get remote.origin.url 2>/dev/null |
       sed -E 's#^git@github\.com:##; s#^https://github\.com/##; s#\.git$##')

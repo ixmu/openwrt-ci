@@ -31,7 +31,7 @@ lib.sh              公共封装：地址解析、known_hosts 自愈、dev/devq/
 | 设备 | `root@192.168.1.1`，密码 `password`（`FUR602_PASS` 覆盖） |
 | 网络 | 编译机与设备在同一个二层。本机编译机在 `10.0.0.7/24`，设备 lan 是 `192.168.1.1/24`，靠 `00 --lan-side` 加个 `192.168.1.2/24` 别名摸过去 |
 
-刷机口接的是 **WAN 口**还是 LAN 口都行，但要清楚差别：24.10 的 firewall4 在 wan 区
+刷机口接的是 **WAN 口**还是 LAN 口都行，但要清楚差别：firewall4 在 wan 区
 `input` 默认 REJECT，**dropbear 只在 lan 侧收连接**。所以拿编译机直连 WAN 口时
 `ssh root@192.168.1.1` 是连不通的，得把线插到 LAN1 或先 `./00-access.sh --lan-side`。
 
@@ -74,7 +74,7 @@ U-Boot 用 **hanwckf/bl-mt798x**，靠环境变量 `mtd_layout_label` 决定下�
 `ubi` 卷因此有两种大小。两个布局 U-Boot 都认、固件**互不通用**，但 CI 从本版起只出 expand
 一套（config 里只加一行 `…_DEVICE_honor_fur-602-expand=y`）：
 
-| `mtd_layout_label` | profile | `ubi` | `IMAGE_SIZE` | 资产名（tag `Immortalwrt-MT7981-6.6`） |
+| `mtd_layout_label` | profile | `ubi` | `IMAGE_SIZE` | 资产名（tag `Immortalwrt-MT7981-6.18`） |
 | :-- | :-- | :-- | :-- | :-- |
 | `default`（env 没设时就是它） | `honor_fur-602` | 0x580000 起 64 MiB | `65536k` | **不再发布**，只有老 tag 上还有 `immortalwrt-mediatek-filogic-honor_fur-602-squashfs-{factory,sysupgrade}.bin` |
 | `expand(114m)` | `honor_fur-602-expand` | 0x580000 起 114 MiB | `116736k` | `immortalwrt-mediatek-filogic-honor_fur-602-expand-squashfs-{factory,sysupgrade}.bin`，**本版唯一的镜像** |
@@ -111,7 +111,7 @@ U-Boot 用 **hanwckf/bl-mt798x**，靠环境变量 `mtd_layout_label` 决定下�
 | 双布局自洽 | env 标签、DTB compatible、`/proc/mtd`、`ubinfo`、`/tmp/sysinfo/board_name` | 五处独立取证再交叉比对，任何一处对不上都会指名是哪处 |
 | 出厂分区表 | 8/6 个分区的名字、偏移、大小、RO 位 | 偏移优先取 DTB 节点名 `partition@<hex>`（`/proc/mtd` 本身没有偏移列） |
 | UBI 与 overlay | 三个卷、`/overlay` 是否 rw | LEB = PEB − 2×page = 126976（`filogic.mk`：128 KiB 擦块 / 2048 page） |
-| 软件包名单 | 关键包是否真装进镜像 | 直接读 `.github/workflows/Immortalwrt-MT7981-6.6.yml` 的 `RELEASE_CHECK_PACKAGES`，与 CI 那道校验共用一个来源 |
+| 软件包名单 | 关键包是否真装进镜像 | 直接读 `.github/workflows/Immortalwrt-MT7981-6.18.yml` 的 `RELEASE_CHECK_PACKAGES`，与 CI 那道校验共用一个来源 |
 | 无线 | wiphy 数、AP 数、SSID/信道/频段、Factory 里的 EEPROM 是否非全零 | EEPROM 由 DTS nvmem cell 读，`mt76` 不需要厂商 wapp |
 | 网络 | `br-lan` 成员、lan/wan 设备、**六个有线口 MAC 的来源** | 锚点口要等于出厂值（`eth0` = `Factory@0x2a`、wan = `@0x24`）、六个口的本地管理位都为 0、dmesg 里 `generated random MAC address` 为 0 条；`lan1..lan3` 是否继承 `eth0`、`br-lan` 是否等于成员最小地址只进 `INFO`（见 §6 第 2 条）。DTB 里没有 `mac-address` nvmem cell 时判 `SKIP` |
 | LuCI 中文与时区 | zh-cn `.lmo`、`luci.main.lang=auto`、`Asia/Shanghai`/`CST-8` | `default-settings-chn` + `zoneinfo-asia` + `luci-i18n-base-zh-cn` |
@@ -156,7 +156,7 @@ FUR602_EXPECT_HOST=AirE-1234 ./10-bringup-check.sh   # 覆盖期望主机名
 （`column -t -s'\t'` 看，表头 18 列：`round/ts_utc/uptime_s/boot_id/host/layout_env/ubi_bytes/
 mac_br-lan/mac_wan/mac_phy0-ap0/mac_phy1-ap0/wiphy/svcs/https/udef/mem_avail_kb/dmesg_hits/root_ro`）。
 它专抓三类问题：主机名/MAC 跨重启漂移、uci-defaults 没自删、overlay 与可用内存逐轮劣化。
-AP 口名按 24.10 的现实取 `phy0-ap0`/`phy1-ap0`（老固件那对 `wlan0`/`wlan1` 在这块板子上不存在，
+AP 口名按当前固件的命名取 `phy0-ap0`/`phy1-ap0`（老固件那对 `wlan0`/`wlan1` 在这块板子上不存在，
 按老名取字段只会得到一列永远 `unknown` 的假数据），`wlan_ifaces` 两种命名都能认。
 相关环境变量：`FUR602_REBOOT_SETTLE`（默认 30s）、`FUR602_REBOOT_WAIT`（默认 240s）。
 
@@ -181,7 +181,7 @@ u-boot env 只有 1 个副本（`uboot-envtools/files/mediatek_filogic` 里 envs
    `CONFIG_NET_RANDOM_ETHADDR`，env 里又没有 `ethaddr`，DTS 不喂 MAC 内核就现摇一颗：`eth0`
    摇了 `lan1..lan3` 与 `br-lan` 跟着一起（DSA 用户口继承 master 的地址），六个有线口共用一颗
    每轮都变的随机 MAC。主机名从来不受影响——注入的 `99_device_hostname` 自己去 `dd Factory@0x24`。
-   * 已修：`ixmu/immortalwrt@openwrt-24.10` 的 `target/linux/mediatek/dts/mt7981b-honor-fur-602.dtsi`
+   * 已修：`ixmu/immortalwrt@master` 的 `target/linux/mediatek/dts/mt7981b-honor-fur-602.dtsi`
      补了 `macaddr_factory_24`（wan，挂在 switch 的 `port@0` 上）与 `macaddr_factory_2a`（lan 侧，
      挂在 `gmac0`/`mac@0` 上）两个 `compatible = "mac-base"` 的 nvmem cell。**刷进含这笔改动的
      镜像后重跑 `10`，那条判据自动从 `SKIP` 变成真判据**，`30` 的「MAC 不漂移」才会变绿；
@@ -193,7 +193,7 @@ u-boot env 只有 1 个副本（`uboot-envtools/files/mediatek_filogic` 里 envs
      重跑 `10 --only 网络` 直接看它们就知道答案。
    * 临时招（不改镜像也能稳）：`fw_setenv ethaddr 08:84:fb:0e:2a:a4`（WAN 侧出厂 MAC，
      `00-access.sh` 会把你自己的值算出来打出来）。它是 u-boot 层的地雷，换布局重刷 bl-mt798x 就没了。
-3. **口名换了。** 老固件是交换机 VLAN 子接口，24.10 走 mt7531 DSA，逻辑口是
+3. **口名换了。** 老固件是交换机 VLAN 子接口，现在走 mt7531 DSA，逻辑口是
    `lan1 lan2 lan3` + `wan`，`br-lan` 成员就是这三个。别按老口名写脚本。
 4. **`mtd_layout_label` 出厂没设。** u-boot 按 `default` 处理
    （bl-mt798x `board/mediatek/common/mtd_layout.c` 的 `get_mtd_layout_label()`）。

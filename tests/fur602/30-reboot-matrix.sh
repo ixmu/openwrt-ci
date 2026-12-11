@@ -77,7 +77,7 @@ k layout_env "$(fw_printenv mtd_layout_label 2>/dev/null | cut -d= -f2-)"
 k env_ethaddr "$(fw_printenv ethaddr 2>/dev/null | cut -d= -f2-)"
 fi=$(grep -m1 '"Factory"' /proc/mtd 2>/dev/null | cut -d: -f1 | sed 's/^mtd//')
 k factory_mac "$(dd if=/dev/mtd$fi bs=1 skip=36 count=6 2>/dev/null | hexdump -v -e '1/1 "%02x"' | sed 's/../&:/g; s/:$//')"
-# 接口名按 24.10 的 DSA + mac80211 现实来：wan/lan1..lan3 是 dsa 用户口（没有 eth0.1
+# 接口名按 DSA + mac80211 的现实来：wan/lan1..lan3 是 dsa 用户口（没有 eth0.1
 # 这种子接口），AP 网卡叫 phy0-ap0/phy1-ap0（不是老固件那套 wlan0/wlan1）。真机
 # r0-84a5225 上 /sys/class/net 里压根没有 wlan0，老写法那条 k 一行都不输出，于是
 # 汇总表里 mac_wlan0 永远是 unknown、wlan_ifaces 永远是 0——看着像「无线没起来」。

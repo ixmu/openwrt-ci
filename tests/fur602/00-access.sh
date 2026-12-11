@@ -13,7 +13,7 @@
 # 网段；dropbear 只在 lan 区收连接（wan 区 input 默认 REJECT），所以摸 lan 侧——加个同网段别名
 # 比改默认网关干净得多。
 #
-# 刷完机邻居表里的老办法会失效：24.10 走 mt7531 DSA，br-lan 的 MAC 由内核现摇（u-boot 里的
+# 刷完机邻居表里的老办法会失效：mt7531 是 DSA，br-lan 的 MAC 由内核现摇（u-boot 里的
 # ethaddr 本身就是随机来的、本地管理位为 1），按出厂 OUI 08:84:fb 认不出来。所以本脚本以
 # 「ping 192.168.1.1 再读它的 lladdr」为主、OUI 匹配为辅，学到的 MAC 记进 $FUR602_STATE/mac_hints，
 # 下次直接按这些 MAC 认设备。

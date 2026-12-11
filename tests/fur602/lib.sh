@@ -318,7 +318,7 @@ f602_ubinfo_reserved() {   # stdin -> 被 NMBM/BMT 预留的物理擦块数（�
   sed -n 's/.*[Rr]eserved physical eraseblocks:[[:space:]]*\([0-9][0-9]*\).*/\1/p' | head -n1
 }
 
-# 24.10 的 netifd 把 AP 接口放在 radio.interfaces[]，老版本放在 radio.devices{}（键即接口名）。
+# 现在的 netifd 把 AP 接口放在 radio.interfaces[]，老版本放在 radio.devices{}（键即接口名）。
 # 只认 devices 形状的话真机上 aps 全空、「AP 在广播」直接误判，所以两种形状都吃并滤掉非 AP。
 f602_wireless_aps() {   # stdin = ubus call network.wireless status
                       # -> radio<TAB>ifname<TAB>up<TAB>radio.config 里的 htmode（期望带宽；取不到留空）
@@ -361,7 +361,8 @@ f602_title_from_html() {   # f602_title_from_html <HTML 全文>  -> 主机名；
 }
 
 # ------------------------------------------------------------ 设备端小工具 ---
-# 24.10 用 opkg，25.x 起可能换 apk，两个都认
+# 主干的 USE_APK 默认 y → 设备上只有 apk；24.10 那支 USE_APK 还 depends on BROKEN，只有
+# opkg（实测上一轮镜像里就是 opkg）。两个都认
 F602_PKGMGR=""
 pkgmgr() {
   [ -n "$F602_PKGMGR" ] && { printf '%s\n' "$F602_PKGMGR"; return 0; }
@@ -425,7 +426,7 @@ f602_expect_hostname() {
 # /proc/mtd -> 「设备号<TAB>偏移<TAB>大小<TAB>分区名」，偏移/大小转成十进制好比较。
 # 换算用 bash 的 16# 而不是 awk 的 strtonum：Debian 默认 awk 常是 mawk，busybox awk 也没有
 # strtonum（实测 BusyBox 1.37 报「Call to undefined function」）。
-# 注意 /proc/mtd 里**没有偏移**，第二列是分区大小、第三列是擦块大小；内核 6.6 的 mtd class
+# 注意 /proc/mtd 里**没有偏移**，第二列是分区大小、第三列是擦块大小；内核 6.18 的 mtd class
 # sysfs 属性同样没有 offset。所以偏移有两个来源，交叉着用：
 #   ① DTB 里分区节点叫 partition@<偏移十六进制>，节点下的 label 就是分区名，不用解 reg；
 #   ② 拿不到 ① 时按「fixed-partitions 连续排布、mtd0 偏移 0」把大小累加出来。

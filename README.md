@@ -23,15 +23,15 @@
 - 默认主机名：`AirE-<MAC 后 4 位>`，原因和取值顺序见 [HONOR FUR-602 → 默认主机名](#默认主机名-aire-mac-后-4-位)。
 - Web 界面主题：`luci-theme-argon`，用上游原版外观，登录页不做定制。
 - 固件源码：
-  - [ixmu/immortalwrt](https://github.com/ixmu/immortalwrt) @ `openwrt-24.10` —— MT7981 / FUR-602
-    （内核 6.6，无线走主线 mt76，追上游用 rebase，见[历史沿革](#历史沿革-)）
+  - [ixmu/immortalwrt](https://github.com/ixmu/immortalwrt) @ `master` —— MT7981 / FUR-602
+    （内核 6.18，无线走主线 mt76，追上游用 rebase，见[历史沿革](#历史沿革-)）
   - [LiBwrt/openwrt-6.x](https://github.com/LiBwrt/openwrt-6.x) @ `25.12-nss` —— IPQ60xx
   - 上游参考：[immortalwrt](https://github.com/immortalwrt/immortalwrt)、云编译写法参考 [haiibo/OpenWrt](https://github.com/haiibo/OpenWrt)
 
 ## HONOR FUR-602 [![](https://img.shields.io/badge/-本机适配说明-FFFFFF.svg)](#honor-fur-602-)
 
 适配的机器是 **HONOR FUR-602**（同一块板子也标为 FUR-603 / XT50 / XU50 / XC50，对应 `DEVICE_ALT0..3`）。
-源码侧的适配在 [ixmu/immortalwrt](https://github.com/ixmu/immortalwrt) 的 `openwrt-24.10` 分支，
+源码侧的适配在 [ixmu/immortalwrt](https://github.com/ixmu/immortalwrt) 的 `master` 分支，
 本仓库只负责把它编出来。
 
 ### 硬件
@@ -64,7 +64,7 @@ U-Boot 用 **hanwckf/bl-mt798x**，它靠环境变量 `mtd_layout_label` 决定�
 | `expand(114m)` | `honor_fur-602-expand` | 0x580000 起，114 MiB | `116736k` | **只编这个** |
 
 代价：出厂 64M 布局的镜像不再发布，发版清理、`.manifest` 校验、真机验收都只看一套；
-要刷回出厂分区形状就自己把 `configs/mt7981-6.6.config` 里
+要刷回出厂分区形状就自己把 `configs/mt7981-6.18.config` 里
 `# CONFIG_TARGET_DEVICE_mediatek_filogic_DEVICE_honor_fur-602=y` 那行的注号去掉重编。
 
 **「144M 大分区」实际可用是 114 MiB**，别按名字里的 144 去理解：出厂分区表本身只到
@@ -92,8 +92,8 @@ U-Boot 用 **hanwckf/bl-mt798x**，它靠环境变量 `mtd_layout_label` 决定�
 `CONFIG_VERSION_CODE_FILENAMES=y`，所以镜像名带版本前缀（`include/image.mk` 的 `IMG_PREFIX`）：
 
 ```
-immortalwrt-24.10-snapshot-r<rev>-<sha>-mediatek-filogic-honor_fur-602-expand-squashfs-factory.bin
-immortalwrt-24.10-snapshot-r<rev>-<sha>-mediatek-filogic-honor_fur-602-expand-squashfs-sysupgrade.bin
+immortalwrt-snapshot-r<rev>-<sha>-mediatek-filogic-honor_fur-602-expand-squashfs-factory.bin
+immortalwrt-snapshot-r<rev>-<sha>-mediatek-filogic-honor_fur-602-expand-squashfs-sysupgrade.bin
 ```
 
 外加一份 `-expand-initramfs-kernel.bin`（U-Boot 里直接 `bootm` 试启用；本机型不产 `.itb`）、
@@ -102,7 +102,7 @@ immortalwrt-24.10-snapshot-r<rev>-<sha>-mediatek-filogic-honor_fur-602-expand-sq
 前缀；UART 救砖按内存颗粒挑一个，FUR-602 颗粒类型没实测，DDR3/DDR4 各留一份）。
 configs 里 mt7986/mt7988 的五个 TF-A 变体被显式关掉，省 5 次交叉编译。
 换版本后旧文件名会被发版后的清理步骤删掉，这是正常现象。不想要版本前缀就把那四行 `CONFIG_*` 从
-`configs/mt7981-6.6.config` 里删掉，名字会退回 `immortalwrt-mediatek-filogic-…`。
+`configs/mt7981-6.18.config` 里删掉，名字会退回 `immortalwrt-mediatek-filogic-…`。
 
 ### 刷机与升级
 
@@ -169,7 +169,7 @@ cd tests/fur602
 ./90-selftest.sh                       # 不上真机也能跑：假根 + 命令桩自测这套脚本本身
 ```
 
-- 刷机口接 WAN 还是 LAN 都行，但 24.10 的 firewall4 在 wan 区 `input` 默认 REJECT，
+- 刷机口接 WAN 还是 LAN 都行，但 firewall4 在 wan 区 `input` 默认 REJECT，
   **dropbear 只听 lan 侧**，直连 WAN 口 ssh 不进去（详见工装 README §0）。
 - 本固件只有 expand 一套镜像，日常用 `--expect expand`；设备还停在出厂布局时先用
   `--expect default` 取证（工装按设备现状判，两套数都留着）。`40-layout-switch.sh` 负责切布局
@@ -201,7 +201,7 @@ cd tests/fur602
 
 | 工作流 | 触发 | 源码 / 分支 | 配置文件 | 定制脚本 | Release Tag |
 | :-- | :-- | :-- | :-- | :-- | :-- |
-| `Immortalwrt-MT7981-6.6.yml` | 每天 03:00（Asia/Shanghai）、push、手动 | `ixmu/immortalwrt` @ `openwrt-24.10` | `configs/mt7981-6.6.config` | `scripts/immortalwrt.sh` | `Immortalwrt-MT7981-6.6`（与工作流同名；曾用名 `Immortalwrt-MT7981-5.4`，见[历史沿革](#历史沿革-)） |
+| `Immortalwrt-MT7981-6.18.yml` | 每天 03:00（Asia/Shanghai）、push、手动 | `ixmu/immortalwrt` @ `master` | `configs/mt7981-6.18.config` | `scripts/immortalwrt.sh` | `Immortalwrt-MT7981-6.18`（与工作流同名；曾用名 `Immortalwrt-MT7981-5.4`、`Immortalwrt-MT7981-6.6`，见[历史沿革](#历史沿革-)） |
 | `LiBwrt-IPQ60XX-6.12.yml` | 每天 03:00（Asia/Shanghai）、手动 | `LiBwrt/openwrt-6.x` @ `25.12-nss` | `configs/ipq60xx-6.12.config` | `scripts/libwrt.sh` | `LiBwrt-IPQ60XX-6.12` |
 
 两条工作流都带一个 `repo_branch` 输入：在 **Run workflow** 里填分支名就能临时换源码分支验证，
@@ -234,10 +234,10 @@ cd tests/fur602
 ### 固定行为
 
 - 每个工作流带 `concurrency` 排队，`timeout-minutes: 360`，`permissions: contents: write`（发 Release 用）。
-- `Organize Files` 会校验 `sha256sums`、软件包目录和镜像是否真的存在（`ipk`/`apk` 两种后缀都收，
-  切换源码分支后不用改工作流）。run 页面的 **Job Summary** 依次列出：产物清单（文件名 + 大小）、
+- `Organize Files` 会校验 `sha256sums`、软件包目录和镜像是否真的存在（用哪个由源码分支的 `USE_APK` 决定，
+  主干默认 y；`ipk`/`apk` 两种后缀都收，切换源码分支后不用改工作流）。run 页面的 **Job Summary** 依次列出：产物清单（文件名 + 大小）、
   配置改值/未生效明细、固件包校验结果。
-- MT7981 的 push 触发带 `paths` 过滤：只有工作流本身、`configs/mt7981-6.6.config`、
+- MT7981 的 push 触发带 `paths` 过滤：只有工作流本身、`configs/mt7981-6.18.config`、
   `scripts/immortalwrt.sh` 变动才会重新编译，改文档不会白烧一次构建。
   `scripts/prune-release-assets.sh` 故意不列：它只影响发版最后一步的清理，不影响镜像内容。
 - 机型靠 config 里的 `CONFIG_TARGET_BOARD` / `CONFIG_TARGET_SUBTARGET` 两行识别（工作流用它们拼缓存 key
@@ -245,7 +245,7 @@ cd tests/fur602
 - 编哪几个 profile 由 `CONFIG_TARGET_MULTI_PROFILE=y` 加一行
   `CONFIG_TARGET_DEVICE_mediatek_filogic_DEVICE_honor_fur-602-expand=y` 决定；出厂 default 布局的那一行
   以注释形式留在原地，想两套一起出就解注释。
-- `configs/mt7981-6.6.config` 是**意图种子而不是 defconfig dump**（文件头写明依据与回填方法）：删的都是
+- `configs/mt7981-6.18.config` 是**意图种子而不是 defconfig dump**（文件头写明依据与回填方法）：删的都是
   这一轮构建里可以证明「kconfig 会算出同一个值」的行（`is not set` 负向行、`CONFIG_DEFAULT_*` 抄写、
   源码默认就开的包子选项、父包没选中的死符号），构建结果不变；好处是上游改默认值不会被这里钉死、
   `CONFIG_CHECK: strict` 不会被抄写绊倒、真正的定制点看得见。
@@ -264,7 +264,7 @@ cd tests/fur602
 
 - **无线驱动栈**：这一支最早跑在 [hanwckf/immortalwrt-mt798x](https://github.com/hanwckf/immortalwrt-mt798x)
   的 `openwrt-21.02` 上，用闭源的 `mtk-wappd`/`mtk-bndstrg`/`mtwifi-cfg`/`wifi-dats` 一整套；现在是
-  ImmortalWrt 24.10 + **主线 mt76（`kmod-mt7915e`）**，EEPROM 改由 DTS nvmem cell 从 `Factory` 读，
+  ImmortalWrt 主干（内核 6.18）+ **主线 mt76（`kmod-mt7915e`）**，EEPROM 改由 DTS nvmem cell 从 `Factory` 读，
   那一整套闭源包和它们的历史结论一起作废，仍然成立的只有 bl-mt798x 的双布局、`Factory` 的 MAC
   偏移、`eth0` 随机 MAC 这个坑。
 - 纯 AP 化 / IPv6 ULA / sqm / turboacc / argon 登录页这些首次开机定制，在 `16346b2` 精简
@@ -273,19 +273,23 @@ cd tests/fur602
   但要重新过一遍编译和刷机验证）。
 - **默认主机名前缀换过三代**（`AP-` → `Air-` → `AirE-`），注入的 uci-defaults 认这三代自家形状，
   刷机或保配置升级时老名会被改写，形状对不上的当用户自命名不动。
-- **Release tag 已从 `Immortalwrt-MT7981-5.4` 改名为 `Immortalwrt-MT7981-6.6`**（内核升到 6.6 后
-  老名不符实）。老 tag 上已有的历史 asset 不会自动搬走、也不再被这条工作流更新，改名后第一次
-  成功构建之前，本页的下载链接指向一个还不存在的 tag；确认不需要那段历史后可以手动删掉旧 tag。
-- **固件源码从 `ixmu/immortalwrt-24.10@main` 迁到 `ixmu/immortalwrt@openwrt-24.10`**（2026-12-06）。
-  新仓库是 ImmortalWrt 的 fork，追上游用 rebase，**不要点页面上的 "Sync fork"**：这条分支同时是上游
-  PR 的 head 分支，那个按钮只做 merge，同步一次就往 PR 里灌一笔无关的 merge commit。
+- **Release tag 跟着内核大版本改名**：`Immortalwrt-MT7981-5.4` → `Immortalwrt-MT7981-6.6` →
+  `Immortalwrt-MT7981-6.18`，每次都是老名不符实。老 tag 上已有的历史 asset 不会自动搬走、也
+  不再被这条工作流更新，改名后第一次成功构建之前，本页的下载链接指向一个还不存在的 tag；
+  确认不需要那段历史后可以手动删掉旧 tag。
+- **固件源码两次搬家**：`ixmu/immortalwrt-24.10@main` → `ixmu/immortalwrt@openwrt-24.10`
+  （2026-12-06，当时追的是 24.10 维护分支）→ `ixmu/immortalwrt@master`（2026-12-11，改追主干）。
+  仓库是 ImmortalWrt 的 fork，追上游用 rebase，**不要点页面上的 "Sync fork"**：这条分支同时是
+  给上游提 PR 的 head 分支，那个按钮只做 merge，同步一次就往 PR 里灌一笔无关的 merge commit。
   ```bash
-  git fetch upstream openwrt-24.10
-  git rebase upstream/openwrt-24.10
-  git push --force-with-lease origin openwrt-24.10
+  git fetch upstream master
+  git rebase upstream/master
+  git push --force-with-lease origin master
   ```
-  `SOURCE_REPO` 和 `REPO_BRANCH` 都进了工具链缓存的 mixkey，迁移后的第一次构建会冷启动重编工具链。
-  同一批 FUR-602 改动已发往上游：<https://github.com/immortalwrt/immortalwrt/pull/2542>。
+  `REPO_URL` 和 `REPO_BRANCH` 都进了工具链缓存的 mixkey，每次搬家后的第一次构建都会冷启动重编工具链。
+  FUR-602 的适配压在主干顶上，是一笔独立提交（`mediatek: filogic: add support for HONOR FUR-602`）；
+  按 24.10 提的那次上游 PR [#2542](https://github.com/immortalwrt/immortalwrt/pull/2542) 已关闭，
+  改到主干后重提。
 - `scripts/ap-lag-probe.sh` 是排查「下挂设备连内网其它机器掉线」留下的只读取证脚本（七个物理口 MIB
   增量、PPE 表项、无线 assoc/deauth 计数、ping 网关，十几秒跑完）。现在没有东西调用它，还能手工用：
   `wget -qO- https://raw.githubusercontent.com/ixmu/openwrt-ci/main/scripts/ap-lag-probe.sh | sh`。
@@ -296,7 +300,7 @@ cd tests/fur602
 
 | 平台+设备名称 | 固件编译状态 | 配置文件 | 固件下载 |
 | :-------------: | :-------------: | :-------------: | :-------------: |
-| [![](https://img.shields.io/badge/Immortalwrt-MT7981-32C955.svg?logo=openwrt)](https://github.com/ixmu/openwrt-ci/blob/main/.github/workflows/Immortalwrt-MT7981-6.6.yml) | [![Immortalwrt-MT7981-6.6](https://github.com/ixmu/openwrt-ci/actions/workflows/Immortalwrt-MT7981-6.6.yml/badge.svg)](https://github.com/ixmu/openwrt-ci/actions/workflows/Immortalwrt-MT7981-6.6.yml) | [![](https://img.shields.io/badge/编译-配置-orange.svg?logo=apache-spark)](https://github.com/ixmu/openwrt-ci/blob/main/configs/mt7981-6.6.config) | [![](https://img.shields.io/badge/下载-链接-blueviolet.svg?logo=hack-the-box)](https://github.com/ixmu/openwrt-ci/releases/tag/Immortalwrt-MT7981-6.6) |
+| [![](https://img.shields.io/badge/Immortalwrt-MT7981-32C955.svg?logo=openwrt)](https://github.com/ixmu/openwrt-ci/blob/main/.github/workflows/Immortalwrt-MT7981-6.18.yml) | [![Immortalwrt-MT7981-6.18](https://github.com/ixmu/openwrt-ci/actions/workflows/Immortalwrt-MT7981-6.18.yml/badge.svg)](https://github.com/ixmu/openwrt-ci/actions/workflows/Immortalwrt-MT7981-6.18.yml) | [![](https://img.shields.io/badge/编译-配置-orange.svg?logo=apache-spark)](https://github.com/ixmu/openwrt-ci/blob/main/configs/mt7981-6.18.config) | [![](https://img.shields.io/badge/下载-链接-blueviolet.svg?logo=hack-the-box)](https://github.com/ixmu/openwrt-ci/releases/tag/Immortalwrt-MT7981-6.18) |
 | [![](https://img.shields.io/badge/Libwrt-IPQ6000-32C955.svg?logo=openwrt)](https://github.com/ixmu/openwrt-ci/blob/main/.github/workflows/LiBwrt-IPQ60XX-6.12.yml) | [![LiBwrt-IPQ60XX-6.12](https://github.com/ixmu/openwrt-ci/actions/workflows/LiBwrt-IPQ60XX-6.12.yml/badge.svg)](https://github.com/ixmu/openwrt-ci/actions/workflows/LiBwrt-IPQ60XX-6.12.yml) | [![](https://img.shields.io/badge/编译-配置-orange.svg?logo=apache-spark)](https://github.com/ixmu/openwrt-ci/blob/main/configs/ipq60xx-6.12.config) | [![](https://img.shields.io/badge/下载-链接-blueviolet.svg?logo=hack-the-box)](https://github.com/ixmu/openwrt-ci/releases/tag/LiBwrt-IPQ60XX-6.12) |
 
 ## 定制固件 [![](https://img.shields.io/badge/-项目基本编译教程-FFFFFF.svg)](#定制固件-)

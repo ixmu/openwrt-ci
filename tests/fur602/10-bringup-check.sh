@@ -147,16 +147,16 @@ fi
 rel_desc=$(dev '  . /etc/openwrt_release
   printf "%s\n" "$DISTRIB_DESCRIPTION"' | head -n1)
 case $rel_desc in
-  *ImmortalWrt*24.10*) ok '发行版是 ImmortalWrt 24.10' "$rel_desc" ;;
-  '')                  bad '发行版是 ImmortalWrt 24.10' '读不到 /etc/openwrt_release' ;;
-  *)                   bad '发行版是 ImmortalWrt 24.10' "$rel_desc" ;;
+  *ImmortalWrt*SNAPSHOT*) ok '发行版是 ImmortalWrt SNAPSHOT' "$rel_desc" ;;
+  '')                     bad '发行版是 ImmortalWrt SNAPSHOT' '读不到 /etc/openwrt_release' ;;
+  *)                      bad '发行版是 ImmortalWrt SNAPSHOT' "$rel_desc" ;;
 esac
 note 'DISTRIB_TARGET/REV' "$(dev '  . /etc/openwrt_release
   printf "%s / r%s / %s\n" "$DISTRIB_TARGET" "$DISTRIB_REVISION" "$DISTRIB_BRANCH"')"
 kver=$(devq 'uname -r')
 case $kver in
-  6.6.*) ok '内核是 6.6.x' "$kver" ;;
-  *)     bad '内核是 6.6.x' "实际 $kver" ;;
+  6.18.*) ok '内核是 6.18.x' "$kver" ;;
+  *)      bad '内核是 6.18.x' "实际 $kver" ;;
 esac
 
 exp_host=${EXPECT_HOST:-}
@@ -420,7 +420,7 @@ fi
 # ------------------------------------------------------------ 5. 软件包名单 ---
 section '软件包名单（与 CI 的 RELEASE_CHECK_PACKAGES 同一来源）'
 want_pkgs() {
-  local wf="$ROOT/.github/workflows/Immortalwrt-MT7981-6.6.yml"
+  local wf="$ROOT/.github/workflows/Immortalwrt-MT7981-6.18.yml"
   if [ -r "$wf" ]; then
     awk '
       /^[[:space:]]+RELEASE_CHECK_PACKAGES:[[:space:]]*>-?[[:space:]]*$/ { inb = 1; next }
@@ -436,7 +436,7 @@ want_pkgs() {
 }
 list=$(want_pkgs)
 n_want=$(printf '%s\n' "$list" | grep -c .)
-note '名单来源' "$([ -r "$ROOT/.github/workflows/Immortalwrt-MT7981-6.6.yml" ] && echo '工作流 YAML 现读' || echo '内置兜底清单') / $n_want 项"
+note '名单来源' "$([ -r "$ROOT/.github/workflows/Immortalwrt-MT7981-6.18.yml" ] && echo '工作流 YAML 现读' || echo '内置兜底清单') / $n_want 项"
 case "$(pkgmgr 2>/dev/null)" in
   opkg) inst=$(devq 'opkg list-installed 2>/dev/null' | awk '{print $1}') ;;
   apk)  inst=$(devq 'apk info 2>/dev/null') ;;
@@ -507,7 +507,7 @@ elif ! command -v jq >/dev/null 2>&1; then
   n_master=$(devq 'iwinfo' 2>/dev/null | grep -c 'Mode: Master')
   expect_eq 'AP 接口数量（iwinfo 粗判，本机没有 jq）' '2' "$n_master"
 else
-  # 24.10 的 netifd 把 AP 放在 radio.interfaces[]（每项带 ifname/config），老版本放在
+  # 现在的 netifd 把 AP 放在 radio.interfaces[]（每项带 ifname/config），老版本放在
   # radio.devices{}（以接口名为键）。只认 devices 形状 → 真机上 aps 全空 → 下面两条
   # 「2.4/5 GHz AP 在广播」双双误判。两种形状都吃、按 ifname 去重、滤掉 sta，
   # 解析收进 lib.sh 的 f602_wireless_aps（真机实测输出：radio0→phy0-ap0、radio1→phy1-ap0）。
@@ -609,7 +609,7 @@ fi
 # 镜像开着 CONFIG_NET_RANDOM_ETHADDR=y：DTS 没给 mac-address 的 nvmem cell 时，mtk_eth_soc
 # 每轮现摇一颗本地管理位为 1 的随机 MAC，eth0 摇了 lan1..lan3 与 br-lan 跟着一起，六个有线口
 # 共用一颗每轮都变的 MAC。主机名不受影响：99_device_hostname 自己去 dd Factory@0x24。已在
-# ixmu/immortalwrt@openwrt-24.10 的 mt7981b-honor-fur-602.dtsi 里补上 macaddr_factory_24（wan）
+# ixmu/immortalwrt@master 的 mt7981b-honor-fur-602.dtsi 里补上 macaddr_factory_24（wan）
 # / macaddr_factory_2a（lan）。旧镜像上这条判 SKIP 而不是 PASS —— 「没报警」不等于「修好了」。
 #
 # 判红只押三件与驱动实现细节无关的事：
@@ -625,7 +625,7 @@ eth_macs=$(devq 'for i in eth0 lan1 lan2 lan3 wan br-lan; do
 done')
 n_rand=$(printf '%s\n' "$dmesg_all" | grep -c 'generated random MAC address')
 if [ "$n_mac_cell" = 0 ]; then
-  skip '网卡 MAC 取自 Factory（DTS nvmem cell）' "DTB 里一个带 mac-address 的以太网节点都没有，MAC 仍在每轮重编（实测：$(printf '%s\n' "$eth_macs" | tr '\n' ' ')）。修法：刷含 macaddr_factory_24/_2a 的镜像（ixmu/immortalwrt@openwrt-24.10 的 target/linux/mediatek/dts/mt7981b-honor-fur-602.dtsi），重跑这条会自动变成真判据；在那之前 30 的「MAC 不漂移」会一直 FAIL，属已知问题、不是硬件故障。临时招：fw_setenv ethaddr 08:84:fb:0e:2a:a4（后 4 位取自己机身那颗）"
+  skip '网卡 MAC 取自 Factory（DTS nvmem cell）' "DTB 里一个带 mac-address 的以太网节点都没有，MAC 仍在每轮重编（实测：$(printf '%s\n' "$eth_macs" | tr '\n' ' ')）。修法：刷含 macaddr_factory_24/_2a 的镜像（ixmu/immortalwrt@master 的 target/linux/mediatek/dts/mt7981b-honor-fur-602.dtsi），重跑这条会自动变成真判据；在那之前 30 的「MAC 不漂移」会一直 FAIL，属已知问题、不是硬件故障。临时招：fw_setenv ethaddr 08:84:fb:0e:2a:a4（后 4 位取自己机身那颗）"
 elif [ ${#wan_mac} -ne 17 ] || [ ${#lan_mac} -ne 17 ]; then
   skip '网卡 MAC 取自 Factory（DTS nvmem cell）' "DTB 里有 $n_mac_cell 个 mac-address 节点，但出厂 MAC 读不全（WAN=[$wan_mac] LAN=[$lan_mac]），没有比对基准。先确认 /proc/mtd 里有 Factory 分区、设备上 dd/hexdump 可用"
 else

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # HONOR FUR-602（MediaTek MT7981 / Filogic 820）定制脚本。
 #
-# 由 .github/workflows/Immortalwrt-MT7981-6.6.yml 的 "Customize" 步骤在 make defconfig 之前
+# 由 .github/workflows/Immortalwrt-MT7981-6.18.yml 的 "Customize" 步骤在 make defconfig 之前
 # 执行，所以这里只改源码树里的文件（往 package/base-files/files/ 下塞东西），不碰 .config
 # （那份在 configs/ 里）。set -e 是必需的：CI 直接调用本脚本，否则中间步骤失败会被静默忽略。
 set -euo pipefail

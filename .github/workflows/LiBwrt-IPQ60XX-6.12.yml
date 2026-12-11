@@ -248,7 +248,7 @@ jobs:
         echo "VERSION_KERNEL=${VERSION_KERNEL:-unknown}" >> "$GITHUB_ENV"
         cp "$OPENWRT_PATH/.config" build.config
         mkdir -p packages
-        # 21.02/23.05 出 ipk，24.10+ 出 apk：两种后缀都收，换分支不用跟着改。
+        # 出 ipk 还是 apk 由源码分支的 USE_APK 决定：两种后缀都收，换分支不用跟着改。
         mv -f "$OPENWRT_PATH"/bin/packages/*/*/*.ipk packages/ 2>/dev/null || true
         mv -f "$OPENWRT_PATH"/bin/packages/*/*/*.apk packages/ 2>/dev/null || true
         [ -n "$(ls -A packages)" ] || { echo "::error title=缺少软件包::$PWD/packages 为空，bin/packages 下没有 ipk/apk"; exit 1; }
