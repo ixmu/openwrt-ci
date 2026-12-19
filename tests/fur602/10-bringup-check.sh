@@ -429,7 +429,7 @@ want_pkgs() {
     ' "$wf" | tr -s ' \t' '\n\n' | grep -E '^[a-z][a-z0-9._+-]*$' | LC_ALL=C sort -u
     return 0
   fi
-  printf '%s\n' kmod-mt7915e mt7981-wo-firmware wpad-openssl uboot-envtools ubi-utils \
+  printf '%s\n' kmod-mt7915e mt7981-wo-firmware wpad-openssl usteer luci-app-usteer uboot-envtools ubi-utils \
     nand-utils kmod-mtd-rw fitblk firewall4 nftables-json openconnect vpnc-scripts \
     kmod-wireguard wireguard-tools luci-proto-openconnect luci-proto-wireguard \
     px5g-standalone default-settings-chn zoneinfo-asia luci-i18n-base-zh-cn

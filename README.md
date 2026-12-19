@@ -184,6 +184,8 @@ cd tests/fur602
   变回英文且编译不报错，所以它们被写进 `RELEASE_CHECK_PACKAGES` 点名看守。
 - NAND / 布局运维底子：`uboot-envtools`（切布局要写 env）、`ubi-utils`（扩容要 `resize`）、
   `nand-utils` + `kmod-mtd-rw`（failsafe 下要能写 mtd）、`fitblk`（itb 找 UBI 卷）。
+- 漫游：`usteer` + `luci-app-usteer`（含 `luci-i18n-usteer-zh-cn`），提供
+  802.11k/v 引导、负载均衡与 LuCI 配置页。
 - VPN：`openconnect` + `vpnc-scripts`、`wireguard-tools` + `kmod-wireguard` 及对应 LuCI proto。
 - `px5g-standalone`：uhttpd 自签证书，缺了首次开 HTTPS 会失败。
 
@@ -225,7 +227,7 @@ cd tests/fur602
   - 版本下限照抄 manifest 里的 `<PKG_VERSION>-<PKG_RELEASE>`，**不带 `r` 前缀**；下限是「不低于」，
     只在带新行为或新修复时才抬，纯注释/文档改动不必抬。
   - MT7981 当前名单：
-    `kmod-mt7915e mt7981-wo-firmware wpad-openssl`、
+    `kmod-mt7915e mt7981-wo-firmware wpad-openssl usteer luci-app-usteer`、
     `uboot-envtools ubi-utils nand-utils kmod-mtd-rw fitblk`、
     `firewall4 nftables-json`、
     `openconnect vpnc-scripts kmod-wireguard wireguard-tools luci-proto-openconnect luci-proto-wireguard`、

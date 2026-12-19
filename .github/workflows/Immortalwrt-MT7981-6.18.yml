@@ -53,6 +53,8 @@ env:
   #   kmod-mt7915e / mt7981-wo-firmware / wpad-openssl
   #                           无线三件套，缺一样设备就直接没 Wi-Fi。走主线 mt76，EEPROM 由
   #                           DTS 的 nvmem cell 从 Factory 分区读，不需要 hanwckf 那套闭源包。
+  #   usteer / luci-app-usteer
+  #                           802.11k/v 漫游引导与负载均衡及 LuCI 配置页；缺了会失去跨 AP 引导能力。
   #   uboot-envtools / ubi-utils / nand-utils / kmod-mtd-rw / fitblk
   #                           NAND + bl-mt798x 布局的运维底子：切布局要写 mtd_layout_label、
   #                           扩容要 resize、failsafe 下读写 env 要 mtd 可写、itb 找 UBI 卷靠 fitblk。
@@ -67,6 +69,7 @@ env:
   #                           不报错，所以必须点名（各应用的 -zh-cn 由 configs 的校验兜底）。
   RELEASE_CHECK_PACKAGES: >-
     kmod-mt7915e mt7981-wo-firmware wpad-openssl
+    usteer luci-app-usteer
     uboot-envtools ubi-utils nand-utils kmod-mtd-rw fitblk
     firewall4 nftables-json
     openconnect vpnc-scripts kmod-wireguard wireguard-tools
