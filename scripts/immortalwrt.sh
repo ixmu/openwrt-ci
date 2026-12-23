@@ -2,8 +2,8 @@
 # HONOR FUR-602（MediaTek MT7981 / Filogic 820）定制脚本。
 #
 # 由 .github/workflows/Immortalwrt-MT7981-6.18.yml 的 "Customize" 步骤在 make defconfig 之前
-# 执行，所以这里只改源码树里的文件（往 package/base-files/files/ 下塞东西），不碰 .config
-# （那份在 configs/ 里）。set -e 是必需的：CI 直接调用本脚本，否则中间步骤失败会被静默忽略。
+# 执行，所以这里先修正源码树里的 .config，再注入 package/base-files/files/ 下的文件。
+# set -e 是必需的：CI 直接调用本脚本，否则中间步骤失败会被静默忽略。
 set -euo pipefail
 
 # 只能在源码根执行（工作流会先 cd "$OPENWRT_PATH" 再按绝对路径调用）：在 CI 仓库根手跑会
@@ -12,6 +12,17 @@ if [ ! -d package/base-files/files ]; then
 	echo "$0: 请在 OpenWrt/ImmortalWrt 源码根目录执行（找不到 package/base-files/files）" >&2
 	exit 1
 fi
+
+# ImmortalWrt 的 default-settings-chn 会选择 default-settings，后者再选择
+# uhttpd 版 luci。配置文件已经关闭它们，这里再在源码树中强制清理，避免上游
+# 默认值或旧配置把它们重新带回来。
+for package in default-settings default-settings-chn; do
+	awk -v key="CONFIG_PACKAGE_${package}" '
+		$0 == key "=y" || $0 == key "=m" || $0 == "# " key " is not set" { next }
+		{ print }
+	' .config > .config.nginx && mv .config.nginx .config
+	printf '# CONFIG_PACKAGE_%s is not set\n' "$package" >> .config
+done
 
 # 默认主机名 = AirE-<WAN 口 MAC 后 4 位>：每台独有，与机身铭牌一致。
 #
