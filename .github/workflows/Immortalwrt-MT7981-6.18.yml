@@ -8,15 +8,6 @@ on:
         required: false
         type: string
         default: ''
-  push:
-    branches:
-      - main
-    # 只让影响编译结果的文件变动触发构建，改文档不会白烧一次数小时的构建
-    paths:
-      - .github/workflows/Immortalwrt-MT7981-6.18.yml
-      - configs/mt7981-6.18.config
-      - scripts/immortalwrt.sh
-      # prune-release-assets.sh 故意不列：只影响发版最后一步的清理，不影响镜像内容
   schedule:
     - cron: 0 19 * * *
 
