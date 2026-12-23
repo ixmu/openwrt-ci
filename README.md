@@ -21,7 +21,7 @@
 - 固件默认管理地址：`192.168.1.1`，默认用户：`root`，默认密码：`password`。
   MT7981 这一支自本版起是**普通路由器形态**（未做纯 AP 化），刷机后直接访问 `http://192.168.1.1` 即可。
 - 默认主机名：`AirE-<MAC 后 4 位>`，原因和取值顺序见 [HONOR FUR-602 → 默认主机名](#默认主机名-aire-mac-后-4-位)。
-- Web 界面主题：`luci-theme-argon`，用上游原版外观，登录页不做定制。
+- Web 服务：MT7981 与 LiBwrt IPQ60XX 都用 `nginx-mod-luci` 提供 nginx + uwsgi + ubus 的 LuCI 接入；主题为 `luci-theme-argon`，用上游原版外观，登录页不做定制。
 - 固件源码：
   - [ixmu/immortalwrt](https://github.com/ixmu/immortalwrt) @ `master` —— MT7981 / FUR-602
     （内核 6.18，无线走主线 mt76，追上游用 rebase，见[历史沿革](#历史沿革-)）
@@ -187,7 +187,6 @@ cd tests/fur602
 - 漫游：`usteer` + `luci-app-usteer`（含 `luci-i18n-usteer-zh-cn`），提供
   802.11k/v 引导、负载均衡与 LuCI 配置页。
 - VPN：`openconnect` + `vpnc-scripts`、`wireguard-tools` + `kmod-wireguard` 及对应 LuCI proto。
-- `px5g-standalone`：uhttpd 自签证书，缺了首次开 HTTPS 会失败。
 
 ### 已知限制
 
@@ -231,7 +230,7 @@ cd tests/fur602
     `uboot-envtools ubi-utils nand-utils kmod-mtd-rw fitblk`、
     `firewall4 nftables-json`、
     `openconnect vpnc-scripts kmod-wireguard wireguard-tools luci-proto-openconnect luci-proto-wireguard`、
-    `px5g-standalone`、`default-settings-chn zoneinfo-asia luci-i18n-base-zh-cn`。
+    `nginx-mod-luci`、`default-settings-chn zoneinfo-asia luci-i18n-base-zh-cn`。
 
 ### 固定行为
 

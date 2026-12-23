@@ -62,7 +62,7 @@ env:
   #   openconnect / vpnc-scripts / kmod-wireguard / wireguard-tools /
   #   luci-proto-openconnect / luci-proto-wireguard
   #                           VPN。点名 kmod-wireguard 是防着以后换内核/裁配置时静默掉出去。
-  #   px5g-standalone        uhttpd 自签证书，掉了首次开 HTTPS 会失败
+  #   nginx-mod-luci         nginx + uwsgi + ubus 的 LuCI Web 服务集成；替代 uhttpd
   #   default-settings-chn / zoneinfo-asia / luci-i18n-base-zh-cn
   #                           中文支持。zoneinfo 平时靠目标 DEFAULT_PACKAGES 顺手带、翻译包
   #                           只要 CONFIG_LUCI_LANG_zh_Hans 掉回去就整批消失，两种情况编译都
@@ -74,7 +74,7 @@ env:
     firewall4 nftables-json
     openconnect vpnc-scripts kmod-wireguard wireguard-tools
     luci-proto-openconnect luci-proto-wireguard
-    px5g-standalone
+    nginx-mod-luci
     default-settings-chn zoneinfo-asia luci-i18n-base-zh-cn
   TZ: Asia/Shanghai
 

@@ -32,9 +32,8 @@ env:
   # 配置校验：make defconfig 后逐项核对 CONFIG_FILE 里请求的 =y/=m 是否真的编进了固件
   # strict=立即失败（默认）  warn=只在 Job Summary 里报告  off=跳过
   CONFIG_CHECK: strict
-  # 固件包校验：名单为空即跳过。要验哪些关键组件就往里加（空格分隔），写法与理由
-  # 见 MT7981 那条工作流的 env 注释，照抄一份即可。
-  RELEASE_CHECK_PACKAGES: ''
+  # 固件包校验：确保 LuCI 的 nginx 集成实际进入镜像。
+  RELEASE_CHECK_PACKAGES: nginx-mod-luci
   TZ: Asia/Shanghai
 
 jobs:
