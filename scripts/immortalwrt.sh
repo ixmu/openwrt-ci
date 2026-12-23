@@ -13,16 +13,34 @@ if [ ! -d package/base-files/files ]; then
 	exit 1
 fi
 
-# ImmortalWrt 的 default-settings-chn 会选择 default-settings，后者再选择
-# uhttpd 版 luci。配置文件已经关闭它们，这里再在源码树中强制清理，避免上游
-# 默认值或旧配置把它们重新带回来。
-for package in default-settings default-settings-chn; do
+# 上游 default-settings-chn 只安装中文初始化脚本，但它继承的
+# default-settings 依赖会把 uhttpd 版 luci 拉进来。精确改写这个子包的依赖，
+# 保留中文初始化功能，同时让 nginx 提供 LuCI Web 服务。
+default_settings_makefile=package/emortal/default-settings/Makefile
+if [ ! -f "$default_settings_makefile" ]; then
+	echo "$0: 找不到 $default_settings_makefile，拒绝在未知源码结构上继续" >&2
+	exit 1
+fi
+if grep -Fq '  DEPENDS:=+default-settings +@LUCI_LANG_zh_Hans +luci-i18n-base-zh-cn' "$default_settings_makefile"; then
+	sed -i 's/^  DEPENDS:=+default-settings +@LUCI_LANG_zh_Hans +luci-i18n-base-zh-cn$/  DEPENDS:=+@LUCI_LANG_zh_Hans +luci-i18n-base-zh-cn/' "$default_settings_makefile"
+elif ! grep -Fq '  DEPENDS:=+@LUCI_LANG_zh_Hans +luci-i18n-base-zh-cn' "$default_settings_makefile"; then
+	echo "$0: default-settings-chn 依赖声明与已验证源码不一致，拒绝猜测修改" >&2
+	exit 1
+fi
+
+# 只关闭会引入 uhttpd 的完整 LuCI 默认包，保留 default-settings-chn 的中文初始化脚本。
+for package in default-settings luci luci-light uhttpd uhttpd-mod-ubus; do
 	awk -v key="CONFIG_PACKAGE_${package}" '
 		$0 == key "=y" || $0 == key "=m" || $0 == "# " key " is not set" { next }
 		{ print }
 	' .config > .config.nginx && mv .config.nginx .config
 	printf '# CONFIG_PACKAGE_%s is not set\n' "$package" >> .config
 done
+awk -v key="CONFIG_PACKAGE_default-settings-chn" '
+	$0 == key "=y" || $0 == key "=m" || $0 == "# " key " is not set" { next }
+	{ print }
+' .config > .config.nginx && mv .config.nginx .config
+printf 'CONFIG_PACKAGE_default-settings-chn=y\n' >> .config
 
 # 默认主机名 = AirE-<WAN 口 MAC 后 4 位>：每台独有，与机身铭牌一致。
 #
