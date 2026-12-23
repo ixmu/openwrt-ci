@@ -8,13 +8,6 @@ on:
         required: false
         type: string
         default: ''
-  push:
-    branches:
-      - main
-    paths:
-      - .github/workflows/LiBwrt-IPQ60XX-6.12.yml
-      - configs/ipq60xx-6.12.config
-      - scripts/libwrt.sh
   schedule:
     - cron: 0 19 * * *
 

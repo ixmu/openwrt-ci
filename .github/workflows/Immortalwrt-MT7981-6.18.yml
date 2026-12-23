@@ -11,7 +11,7 @@ on:
   schedule:
     - cron: 0 19 * * *
 
-# 同一固件的构建排队执行：定时任务与 push 同时触发时不会并行抢占 runner，也不会互相覆盖 Release
+# 同一固件的构建排队执行：定时任务与手动触发时不会并行抢占 runner，也不会互相覆盖 Release
 concurrency:
   group: build-immortalwrt-mt7981-6.18
   cancel-in-progress: false
