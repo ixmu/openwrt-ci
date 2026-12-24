@@ -1,0 +1,398 @@
+name: Immortalwrt-MT7621-6.18-R6800
+
+on:
+  workflow_dispatch:
+    inputs:
+      repo_branch:
+        description: '临时覆盖要编译的固件源码分支（留空则用下面 env.REPO_BRANCH 的值）'
+        required: false
+        type: string
+        default: ''
+  schedule:
+    - cron: 0 19 * * *
+
+# 同一固件的构建排队执行：定时任务与手动触发时不会并行抢占 runner，也不会互相覆盖 Release
+concurrency:
+  group: build-immortalwrt-mt7621-6.18-r6800
+  cancel-in-progress: false
+
+# 发布 Release 需要写权限；显式声明，避免仓库默认令牌权限被改成只读时最后一步才失败
+permissions:
+  contents: write
+
+env:
+  # 源码 = ixmu/immortalwrt 的 master 分支（它是 immortalwrt/immortalwrt 的 fork，
+  # 追上游用页面上的 "Sync fork"）。改这两行会换掉工具链缓存 mixkey，第一次构建冷启动。
+  REPO_URL: https://github.com/ixmu/immortalwrt
+  REPO_BRANCH: master
+  CONFIG_FILE: configs/mt7621-6.18-r6800.config
+  DIY_SCRIPT: scripts/immortalwrt-mt7621.sh
+  CACHE_TOOLCHAIN: true
+  UPLOAD_BIN_DIR: false
+  FIRMWARE_RELEASE: true
+  # Release tag 与工作流同名，跨内核大版本时同步改名。
+  FIRMWARE_TAG: Immortalwrt-MT7621-6.18-R6800
+  # 配置校验：make defconfig 后逐项核对 CONFIG_FILE 里请求的 =y/=m 是否真的编进了固件
+  # strict=立即失败（默认）  warn=只在 Job Summary 里报告  off=跳过
+  CONFIG_CHECK: strict
+  # 固件包校验：R6800 镜像空间只有 40960 KiB，只检查硬件驱动、WebUI、中文和网络底座。
+  # 不把 MT7981 的 UBI/TF-A/PHY 组件复制到本机型名单。
+  RELEASE_CHECK_PACKAGES: >-
+    kmod-mt7615-firmware kmod-mt7603 kmod-usb3 kmod-usb-ledtrig-usbport
+    wpad-openssl nginx-mod-luci default-settings-chn luci-i18n-base-zh-cn
+    firewall4 nftables-json
+    openconnect vpnc-scripts kmod-wireguard wireguard-tools
+    luci-proto-openconnect luci-proto-wireguard
+  TZ: Asia/Shanghai
+
+jobs:
+  Build:
+    runs-on: ubuntu-22.04
+    # 正常编译约 2-4 小时；卡死时提前放弃，别让任务挂满 6 小时后超时
+    timeout-minutes: 360
+
+    steps:
+    - name: Check Server Performance(检查服务器性能)
+      run: |
+        echo "警告⚠"
+        echo "分配的服务器性能有限，若选择的插件过多，务必注意CPU性能！"
+        echo -e "已知CPU型号（降序）：7763，8370C，8272CL，8171M，E5-2673 \n"
+        echo "--------------------------CPU信息--------------------------"
+        echo "CPU物理数量：$(cat /proc/cpuinfo | grep "physical id" | sort | uniq | wc -l)"
+        echo -e "CPU核心信息：$(cat /proc/cpuinfo | grep name | cut -f2 -d: | uniq -c) \n"
+        echo "--------------------------内存信息--------------------------"
+        echo "已安装内存详细信息："
+        echo -e "$(sudo lshw -short -C memory | grep GiB) \n"
+        echo "--------------------------硬盘信息--------------------------"
+        echo "硬盘数量：$(ls /dev/sd* | grep -v [1-9] | wc -l)" && df -hT
+
+    - name: Initialization Environment(初始化环境)
+      env:
+        DEBIAN_FRONTEND: noninteractive
+      run: |
+        sudo bash -c 'bash <(curl -sL https://build-scripts.immortalwrt.org/init_build_environment.sh)'
+        sudo -E apt-get -y purge azure-cli ghc* zulu* llvm* firefox google* dotnet* powershell openjdk* mongodb* moby* || true
+        sudo -E apt-get -y update
+        sudo -E systemctl daemon-reload
+        sudo -E apt-get -y autoremove --purge
+        sudo -E apt-get -y clean
+        sudo timedatectl set-timezone "$TZ"
+
+    - name: Combine Disks(合并磁盘)
+      uses: easimon/maximize-build-space@v10
+      with:
+        swap-size-mb: 1024
+        temp-reserve-mb: 100
+        root-reserve-mb: 1024
+
+    - name: Checkout（同步仓库内容）
+      uses: actions/checkout@v4
+
+    - name: Clone Source Code(克隆源代码)
+      run: |
+        df -hT $GITHUB_WORKSPACE
+        git clone --depth 1 -b $REPO_BRANCH $REPO_URL openwrt
+        cd openwrt
+        echo "OPENWRT_PATH=$PWD" >> $GITHUB_ENV
+        VERSION_INFO=$(git show -s --date=short --format="作者: %an<br/>时间: %cd<br/>内容: %s<br/>hash: %H")
+        echo "VERSION_INFO=$VERSION_INFO" >> $GITHUB_ENV
+
+    - name: Generate Variables(生成变量)
+      run: |
+        SOURCE_REPO="$(echo $REPO_URL | awk -F '/' '{print $(NF)}')"
+        echo "SOURCE_REPO=$SOURCE_REPO" >> $GITHUB_ENV
+
+        # 同时兼容完整 dump（CONFIG_TARGET_BOARD="qualcommax"）与精简写法（CONFIG_target_sub=y）。
+        # head -n1：完整 dump 里这两行可能自带重复，多行值写进 GITHUB_ENV 会被丢掉。
+        DEVICE_TARGET=$(grep -oP '^CONFIG_TARGET_BOARD="\K[^"]+' "$CONFIG_FILE" | head -n1 || true)
+        DEVICE_SUBTARGET=$(grep -oP '^CONFIG_TARGET_SUBTARGET="\K[^"]+' "$CONFIG_FILE" | head -n1 || true)
+        if [ -z "$DEVICE_TARGET" ] || [ -z "$DEVICE_SUBTARGET" ]; then
+          pair=$(grep -oP '^CONFIG_TARGET_\K[a-z0-9]+_[a-z0-9]+(?==y$)' "$CONFIG_FILE" | head -n1 || true)
+          DEVICE_TARGET="${DEVICE_TARGET:-${pair%%_*}}"
+          DEVICE_SUBTARGET="${DEVICE_SUBTARGET:-${pair#*_}}"
+        fi
+        # 这两个变量参与工具链缓存的 mixkey；为空会让不同机型共用同一份缓存
+        if [ -z "$DEVICE_TARGET" ] || [ -z "$DEVICE_SUBTARGET" ]; then
+          echo "::error title=无法识别机型::$CONFIG_FILE 里找不到 CONFIG_TARGET_BOARD/CONFIG_TARGET_SUBTARGET"
+          exit 1
+        fi
+        echo "DEVICE_TARGET=$DEVICE_TARGET" >> $GITHUB_ENV
+        echo "DEVICE_SUBTARGET=$DEVICE_SUBTARGET" >> $GITHUB_ENV
+
+    - name: Cache Toolchain(缓存工具链)
+      if: env.CACHE_TOOLCHAIN == 'true'
+      # 该 Action 不发版本标签，只能跟随 @main
+      uses: HiGarfield/cachewrtbuild@main
+      with:
+        # 只缓存 toolchain；ccache 关闭（跨分支复用意义不大且容易串味）
+        ccache: false
+        mixkey: ${{ env.SOURCE_REPO }}-${{ env.REPO_BRANCH }}-${{ env.DEVICE_TARGET }}-${{ env.DEVICE_SUBTARGET }}
+        prefix: ${{ env.OPENWRT_PATH }}
+
+    - name: Install Feeds(安装feeds)
+      run: |
+        cd $OPENWRT_PATH
+        ./scripts/feeds update -a
+        ./scripts/feeds install -a
+
+    - name: Load Custom Configuration(加载自定义配置)
+      run: |
+        cd "$OPENWRT_PATH"
+        # 先放配置文件再跑 diy 脚本：脚本里追加的 CONFIG_xxx 不会被随后的 cp 覆盖掉
+        cp "$GITHUB_WORKSPACE/$CONFIG_FILE" .config
+        chmod +x "$GITHUB_WORKSPACE/$DIY_SCRIPT"
+        "$GITHUB_WORKSPACE/$DIY_SCRIPT"
+        make defconfig
+
+    - name: Check Configuration(校验配置是否生效)
+      run: |
+        cd "$OPENWRT_PATH"
+        if [ "$CONFIG_CHECK" = off ]; then
+          echo "CONFIG_CHECK=off，跳过配置校验"
+          exit 0
+        fi
+        [ -f "$GITHUB_WORKSPACE/$CONFIG_FILE" ] || { echo "::error title=配置缺失::找不到 $CONFIG_FILE"; exit 1; }
+        [ -f .config ] || { echo "::error title=defconfig 未生成 .config::Load Custom Configuration 步骤可能没跑成功"; exit 1; }
+
+        # 只比 =y/=m 两类开关项（字符串值、is not set 都忽略）。按名判断是否丢失、按整行
+        # 判断是否改了值：丢失 = defconfig 后连 =y/=m 都没有（上游改名/删包/依赖不满足），
+        # strict 下失败；改值 = 只是 =y↔=m 互换（被 select 内置或被依赖模块化），只报告不失败。
+        want=$(grep -oP '^CONFIG_[A-Za-z0-9_.+-]+=(y|m)$' "$GITHUB_WORKSPACE/$CONFIG_FILE" | LC_ALL=C sort -u)
+        have=$(grep -oP '^CONFIG_[A-Za-z0-9_.+-]+=(y|m)$' .config | LC_ALL=C sort -u)
+        want_names=$(printf '%s\n' "$want" | sed 's/=[ym]$//' | grep . | LC_ALL=C sort -u)
+        have_names=$(printf '%s\n' "$have" | sed 's/=[ym]$//' | grep . | LC_ALL=C sort -u)
+        lost=$(comm -23 <(printf '%s\n' "$want_names") <(printf '%s\n' "$have_names"))
+        drift=$(comm -23 <(printf '%s\n' "$want") <(printf '%s\n' "$have") | sed 's/=[ym]$//' \
+                | grep . | LC_ALL=C sort -u | comm -12 - <(printf '%s\n' "$have_names"))
+
+        total=$(printf '%s\n' "$want_names" | grep -c . || true)
+        lost_count=$(printf '%s\n' "$lost" | grep -c . || true)
+        drift_count=$(printf '%s\n' "$drift" | grep -c . || true)
+        echo "配置校验：$CONFIG_FILE 请求 $total 项 =y/=m，未生效 $lost_count 项，改值 $drift_count 项"
+        if [ "$total" -eq 0 ]; then
+          echo "::warning title=配置里没有开关项::$CONFIG_FILE 里没有任何 =y/=m 开关，校验跳过（文件名或路径写错了？）"
+          exit 0
+        fi
+
+        if [ "$drift_count" -ne 0 ]; then
+          printf '%s\n' "$drift" | sed 's/^/  ~ /'
+          {
+            echo "### 🔁 ${{ env.FIRMWARE_TAG }} 配置改值：$drift_count 项"
+            echo
+            echo '这些开关仍然会编进固件，只是 =y/=m 与请求不同（通常是被别的选项 select 成内置，或依赖被拆成模块），不影响功能：'
+            echo
+            echo '```'
+            printf '%s\n' "$drift"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+        fi
+
+        if [ "$lost_count" -eq 0 ]; then
+          echo "✅ 请求的开关全部生效"
+          exit 0
+        fi
+
+        printf '%s\n' "$lost" | sed 's/^/  ✗ /'
+        {
+          echo "### ⚠️ ${{ env.FIRMWARE_TAG }} 配置校验：$lost_count/$total 项未生效"
+          echo
+          echo '源码分支 `${{ env.REPO_BRANCH }}` 里这些开关没能编进固件，通常是上游改名、删包或依赖不满足：'
+          echo
+          echo '```'
+          printf '%s\n' "$lost"
+          echo '```'
+        } >> "$GITHUB_STEP_SUMMARY"
+
+        if [ "$CONFIG_CHECK" = warn ]; then
+          echo "::warning title=配置未生效::$lost_count 项配置在 make defconfig 后丢失（详见 Job Summary），CONFIG_CHECK=warn 继续构建"
+        else
+          echo "::error title=配置未生效::$lost_count 项配置在 make defconfig 后丢失，提前终止以免白等数小时（详见 Job Summary）"
+          exit 1
+        fi
+
+    - name: Download DL Package(下载DL软件包)
+      run: |
+        cd $OPENWRT_PATH
+        make download -j8
+        find dl -size -1024c -exec ls -l {} \;
+        find dl -size -1024c -exec rm -f {} \;
+
+    - name: Compile Firmware(开始编译固件)
+      id: compile
+      run: |
+        cd "$OPENWRT_PATH"
+        echo -e "$(nproc) thread compile"
+        # 并行编译失败时退化成单线程 + 详细日志重跑，便于定位；-j$(nproc) 下 V=s 会把日志刷爆并拖慢编译
+        make -j"$(nproc)" || make -j1 V=s
+        echo "status=success" >> "$GITHUB_OUTPUT"
+        echo "DATE=$(date +"%Y-%m-%d %H:%M:%S")" >> "$GITHUB_ENV"
+        echo "FILE_DATE=$(date +"%Y.%m.%d")" >> "$GITHUB_ENV"
+
+    - name: Check Space Usage(检查空间使用情况)
+      if: (!cancelled())
+      run: df -hT
+
+    - name: Upload Bin Directory(上传固件)
+      if: steps.compile.outputs.status == 'success' && env.UPLOAD_BIN_DIR == 'true'
+      uses: actions/upload-artifact@v4
+      with:
+        name: ${{ env.SOURCE_REPO }}-bin-${{ env.DEVICE_TARGET }}-${{ env.DEVICE_SUBTARGET }}-${{ env.FILE_DATE }}
+        path: ${{ env.OPENWRT_PATH }}/bin
+
+    - name: Organize Files(整理文件)
+      if: steps.compile.outputs.status == 'success'
+      run: |
+        cd "$OPENWRT_PATH"/bin/targets/*/*
+        [ -f sha256sums ] || { echo "::error title=没有编译产物::$PWD 下缺少 sha256sums，编译很可能没出镜像"; exit 1; }
+        cat sha256sums
+        # 内核版本取自 manifest，只取数字部分（apk 的版本号带 ~hash-r1 后缀）；多个 manifest 时取第一个
+        VERSION_KERNEL=$(find . -maxdepth 1 -type f -name '*.manifest' -exec grep -hoP '^kernel - \K[0-9][0-9.]*' {} \; | head -n1)
+        echo "VERSION_KERNEL=${VERSION_KERNEL:-unknown}" >> "$GITHUB_ENV"
+        cp "$OPENWRT_PATH/.config" build.config
+        mkdir -p packages
+        # 出 ipk 还是 apk 由源码分支的 USE_APK 决定（主干默认 y，24.10 那支还 depends on
+        # BROKEN 所以只有 ipk）：两种后缀都收，换分支不用跟着改。
+        mv -f "$OPENWRT_PATH"/bin/packages/*/*/*.ipk packages/ 2>/dev/null || true
+        mv -f "$OPENWRT_PATH"/bin/packages/*/*/*.apk packages/ 2>/dev/null || true
+        [ -n "$(ls -A packages)" ] || { echo "::error title=缺少软件包::$PWD/packages 为空，bin/packages 下没有 ipk/apk"; exit 1; }
+        tar -zcf Packages.tar.gz packages
+        rm -rf packages feeds.buildinfo version.buildinfo
+        # 至少有一个大于 1MiB 的镜像，否则 Release 会被发布成没有资产的空气贴
+        find . -maxdepth 1 -type f -size +1M | grep -q . || { echo "::error title=固件镜像为空::$PWD 下没有大于 1MiB 的镜像文件"; exit 1; }
+        {
+          echo "### 📦 ${{ env.FIRMWARE_TAG }} ${{ env.FILE_DATE }} 固件产物"
+          echo
+          echo "| 文件 | 大小 |"
+          echo "| :-- | --: |"
+          find . -maxdepth 1 -type f -size +1M -printf '%s\t%f\n' | sort -nr | awk -F'\t' '{printf "| `%s` | %.1f MiB |\n", $2, $1/1048576}'
+        } >> "$GITHUB_STEP_SUMMARY"
+        echo "FIRMWARE_PATH=$PWD" >> "$GITHUB_ENV"
+
+    - name: Check Firmware Packages(校验固件内软件包)
+      if: steps.compile.outputs.status == 'success'
+      run: |
+        cd "$FIRMWARE_PATH"
+        skip() {
+          echo "$1"
+          echo "RELEASE_PACKAGES_INFO=未校验（$2）" >> "$GITHUB_ENV"
+          exit 0
+        }
+        if [ "$CONFIG_CHECK" = off ]; then
+          skip "CONFIG_CHECK=off，跳过固件包校验" "CONFIG_CHECK=off"
+        fi
+
+        # .manifest 每个机型一份，行格式固定 "<包名> - <版本>"（ipk/apk 两代官方样本都核对过，
+        # 换源码分支不用改解析；apk 时代 kernel 行形如 `kernel - 6.12.112~<hash>-r1`，不是设备上
+        # /lib/apk/db/installed 那种空格字段）。任意一份命中就算通过。
+        mapfile -t manifests < <(find . -maxdepth 1 -type f -name '*.manifest' | LC_ALL=C sort)
+        if [ "${#manifests[@]}" -eq 0 ]; then
+          echo "::error title=缺少软件包清单::$PWD 下没有 .manifest，无法校验固件内容"
+          exit 1
+        fi
+
+        set -f
+        # 条目两种写法：`pkg` 只要求出现在清单里；`pkg=版本` 额外要求版本不低于它——用来
+        # 守住「修了 bug 的那个 PKG_RELEASE 真的进了镜像」（缓存复用/产物被旧包覆盖都会悄悄回退）。
+        list=$(mktemp)
+        want=$(mktemp)
+        req=$(mktemp)
+        printf '%s\n' $RELEASE_CHECK_PACKAGES | sed '/^[[:space:]]*$/d' > "$list"
+        sed 's/=.*$//' "$list" | LC_ALL=C sort -u > "$want"
+        awk -F '=' 'NF > 1 { v = $2; for (i = 3; i <= NF; i++) v = v "=" $i; print $1 "\t" v }' "$list" | LC_ALL=C sort -u > "$req"
+        total=$(grep -c . "$want" || true)
+        if [ "$total" -eq 0 ]; then
+          skip "RELEASE_CHECK_PACKAGES 里没有有效包名，跳过固件包校验" "名单为空"
+        fi
+
+        found=$(awk -F ' - ' 'FNR==NR {want[$1]=1; next} ($1 in want) {print $1" - "$2}' "$want" "${manifests[@]}" | LC_ALL=C sort -u)
+        hit=$(printf '%s\n' "$found" | awk 'NF {c++} END {print c+0}')
+        missing=$(comm -23 "$want" <(printf '%s\n' "$found" | awk -F ' - ' 'NF {print $1}' | LC_ALL=C sort -u))
+        miss_count=$(printf '%s\n' "$missing" | grep -c . || true)
+
+        # 版本下限走 sort -V（7.6.7.3-1 < 7.6.7.3-2 < 7.10.0.0-1）；下限必须写成无 r 前缀的
+        # 真实版本，否则 rN 会被排到 -N 之后而误报。同一包出现在多份 manifest 时，一份达标即过。
+        badver=$(
+          while IFS=$'\t' read -r name ver; do
+            [ -n "$name" ] && [ -n "$ver" ] || continue
+            have=$(printf '%s\n' "$found" | awk -v n="$name" -F ' - ' '$1 == n {print $2}' | LC_ALL=C sort -u)
+            # 包整个不在清单里，已经在 missing 里报过，这里不重复点名
+            [ -n "$have" ] || continue
+            newest=$(printf '%s\n' "$have" | sort -V | tail -n1)
+            if [ "$(printf '%s\n%s\n' "$ver" "$newest" | sort -V | head -n1)" != "$ver" ]; then
+              printf '%s: 要求 >= %s，清单里是 %s\n' "$name" "$ver" "$(printf '%s' "$have" | tr '\n' ' ')"
+            fi
+          done < "$req"
+        )
+        badver_count=$(printf '%s\n' "$badver" | grep -c . || true)
+        fail_count=$((miss_count + badver_count))
+
+        echo "固件包校验：名单 $total 项，镜像清单命中 $hit 项，缺失 $miss_count 项，版本不达标 $badver_count 项"
+        if [ "$hit" -ne 0 ]; then printf '%s\n' "$found" | sed 's/^/  ✓ /'; fi
+        if [ "$miss_count" -ne 0 ]; then printf '%s\n' "$missing" | sed 's/^/  ✗ /'; fi
+        if [ "$badver_count" -ne 0 ]; then printf '%s\n' "$badver" | sed 's/^/  ~ /'; fi
+
+        # Release 正文只列包名：二十来项带版本的长串在页面上是噪音，版本明细留给 Job Summary
+        info=$(printf '%s\n' "$found" | awk -F ' - ' 'NF {printf "%s%s", (NR > 1 ? ", " : ""), $1} END {print ""}')
+        echo "RELEASE_PACKAGES_INFO=${info:-无}" >> "$GITHUB_ENV"
+        {
+          echo "### 🧾 ${{ env.FIRMWARE_TAG }} 固件包校验：$hit/$total 命中"
+          echo
+          echo '已在镜像软件包清单（`.manifest`）里核对以下关键组件确实装进了固件：'
+          echo
+          echo '```'
+          printf '%s\n' "$found"
+          if [ "$miss_count" -ne 0 ]; then printf '\n缺失：\n%s\n' "$missing"; fi
+          if [ "$badver_count" -ne 0 ]; then printf '\n版本不达标：\n%s\n' "$badver"; fi
+          echo '```'
+        } >> "$GITHUB_STEP_SUMMARY"
+
+        if [ "$fail_count" -eq 0 ]; then
+          echo "✅ 关键组件全部在固件内且版本达标"
+          exit 0
+        fi
+        if [ "$CONFIG_CHECK" = warn ]; then
+          echo "::warning title=固件软件包校验未通过::$miss_count 项缺失、$badver_count 项版本不达标（详见 Job Summary），CONFIG_CHECK=warn 继续发布"
+        else
+          echo "::error title=固件软件包校验未通过::$miss_count 项缺失、$badver_count 项版本不达标（详见 Job Summary），终止发布，免得 Release 静默少了功能或带着旧版守护进程发布"
+          exit 1
+        fi
+
+    - name: Upload Firmware To Artifact(将固件上传到Artifact)
+      if: steps.compile.outputs.status == 'success' && env.FIRMWARE_RELEASE != 'true'
+      uses: actions/upload-artifact@v4
+      with:
+        name: ${{ env.SOURCE_REPO }}-firmware-${{ env.DEVICE_TARGET }}-${{ env.DEVICE_SUBTARGET }}-${{ env.FILE_DATE }}
+        path: ${{ env.FIRMWARE_PATH }}
+
+    - name: Upload Firmware To Release(发布固件)
+      if: steps.compile.outputs.status == 'success' && env.FIRMWARE_RELEASE == 'true'
+      # 这个 Action 持续发版，@v1 始终指向最新 release；锁死补丁版会跟不上 runner 的 node 运行时。
+      uses: ncipollo/release-action@v1
+      with:
+        name: R${{ env.DATE }} for ${{ env.FIRMWARE_TAG }}
+        allowUpdates: true
+        tag: ${{ env.FIRMWARE_TAG }}
+        token: ${{ secrets.GITHUB_TOKEN }}
+        artifacts: ${{ env.FIRMWARE_PATH }}/*
+        body: |
+          **This is OpenWrt Firmware for ${{ env.FIRMWARE_TAG }}**
+          ### 📒 固件信息
+          - 💻 NETGEAR R6800（MediaTek MT7621，128 MiB 内存 / NAND）
+          - 🔑 默认密码: password
+          - 🌐 默认网络: **普通路由器**，`lan` 静态地址为 `192.168.1.1`，刷机后访问 http://192.168.1.1
+          - 📦 镜像由 ImmortalWrt 的 `netgear_r6800` 设备定义生成，固件空间为 40960 KiB；刷机前请确认使用 R6800 对应的 factory 或 sysupgrade 镜像
+          - 🧩 WebUI 使用 nginx + nginx-mod-luci，未安装 uhttpd
+          - 🧹 本 Release 只保留本次编出的镜像，同一 tag 上的历史残留发版后自动清掉；清理失败只警告不判红
+          ### 🧊 固件版本
+          - 固件源码：${{ env.REPO_URL }} @ ${{ env.REPO_BRANCH }}
+          - 固件内核版本：${{ env.VERSION_KERNEL }}
+          - 已校验固件组件（版本明细见本次运行的 Job Summary）：${{ env.RELEASE_PACKAGES_INFO }}
+          - 编译前主源码最后一次提交
+          - ${{ env.VERSION_INFO }}
+    - name: Prune Stale Release Assets(清理发布页上的历史残留固件)
+      if: steps.compile.outputs.status == 'success' && env.FIRMWARE_RELEASE == 'true'
+      # ncipollo 的 allowUpdates 只增不删：换过机型后旧镜像会永远留在同一个 tag 上。
+      # 这一步拿本次固件目录当清单删掉不在清单里的历史文件；比对不上时一个都不删、不判红。
+      env:
+        GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      run: bash "$GITHUB_WORKSPACE/scripts/prune-release-assets.sh" "${{ env.FIRMWARE_TAG }}" "$FIRMWARE_PATH"

@@ -28,6 +28,14 @@
   - [LiBwrt/openwrt-6.x](https://github.com/LiBwrt/openwrt-6.x) @ `25.12-nss` —— IPQ60xx
   - 上游参考：[immortalwrt](https://github.com/immortalwrt/immortalwrt)、云编译写法参考 [haiibo/OpenWrt](https://github.com/haiibo/OpenWrt)
 
+## NETGEAR R6800（MT7621）
+
+- 使用 `ixmu/immortalwrt` 的 `master` 分支和 6.18 内核，目标为 `ramips/mt7621`。
+- 配置文件：[`configs/mt7621-6.18-r6800.config`](configs/mt7621-6.18-r6800.config)；工作流：[`Immortalwrt-MT7621-6.18-R6800.yml`](.github/workflows/Immortalwrt-MT7621-6.18-R6800.yml)。
+- 编译设备：`netgear_r6800`，固件空间为 40960 KiB；刷机前请核对 factory/sysupgrade 镜像与当前分区布局。
+- WebUI 使用 `nginx`、`nginx-ssl` 和 `nginx-mod-luci`，明确关闭 `uhttpd`；中文初始化保留 `default-settings-chn`。
+- MT7621 的内置无线和 MT7615 无线固件、USB3 及 USB LED 触发器按设备定义纳入配置。插件集合参考 FUR-602，但未复制 MT7981 专属组件。
+
 ## HONOR FUR-602 [![](https://img.shields.io/badge/-本机适配说明-FFFFFF.svg)](#honor-fur-602-)
 
 适配的机器是 **HONOR FUR-602**（同一块板子也标为 FUR-603 / XT50 / XU50 / XC50，对应 `DEVICE_ALT0..3`）。
@@ -202,6 +210,7 @@ cd tests/fur602
 
 | 工作流 | 触发 | 源码 / 分支 | 配置文件 | 定制脚本 | Release Tag |
 | :-- | :-- | :-- | :-- | :-- | :-- |
+| `Immortalwrt-MT7621-6.18-R6800.yml` | 每天 03:00（Asia/Shanghai）、手动 | `ixmu/immortalwrt` @ `master` | `configs/mt7621-6.18-r6800.config` | `scripts/immortalwrt-mt7621.sh` | `Immortalwrt-MT7621-6.18-R6800` |
 | `Immortalwrt-MT7981-6.18.yml` | 每天 03:00（Asia/Shanghai）、push、手动 | `ixmu/immortalwrt` @ `master` | `configs/mt7981-6.18.config` | `scripts/immortalwrt.sh` | `Immortalwrt-MT7981-6.18`（与工作流同名；曾用名 `Immortalwrt-MT7981-5.4`、`Immortalwrt-MT7981-6.6`，见[历史沿革](#历史沿革-)） |
 | `LiBwrt-IPQ60XX-6.12.yml` | 每天 03:00（Asia/Shanghai）、手动 | `LiBwrt/openwrt-6.x` @ `25.12-nss` | `configs/ipq60xx-6.12.config` | `scripts/libwrt.sh` | `LiBwrt-IPQ60XX-6.12` |
 
@@ -231,6 +240,8 @@ cd tests/fur602
     `firewall4 nftables-json`、
     `openconnect vpnc-scripts kmod-wireguard wireguard-tools luci-proto-openconnect luci-proto-wireguard`、
     `nginx-mod-luci`、`default-settings-chn zoneinfo-asia luci-i18n-base-zh-cn`。
+
+  - MT7621/R6800 当前名单：`kmod-mt7615-firmware kmod-mt7603 kmod-usb3 kmod-usb-ledtrig-usbport wpad-openssl`, `nginx-mod-luci default-settings-chn luci-i18n-base-zh-cn`, `firewall4 nftables-json` 以及 VPN 组件。
 
 ### 固定行为
 
